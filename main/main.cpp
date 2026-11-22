@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <sdkconfig.h>
 #include <span>
 #include <string>
@@ -21,7 +22,15 @@
 #include "esp_ota_ops.h"  // esp_ota_get_running_partition() -- slot tag in the reset log
 #include "esp_system.h" // esp_restart() -- used to apply a live mode switch (see on_mode_changed below)
 
+#if CONFIG_OMEGA_STICK_CONSOLE_DRIVE
+#include "diskio_wl.h"     // ff_diskio_get_pdrv_wl(): the FatFs drive behind the console partition
+#include "esp_partition.h" // esp_partition_find_first(): is there a `console` partition?
+#include "esp_vfs_fat.h"   // esp_vfs_fat_spiflash_mount_rw_wl(): FAT over wear levelling
+#include "ff.h"            // f_getlabel() / f_setlabel(): the volume label
+#endif
+
 #include "calibration_service.hpp"
+#include "console_drive.hpp"
 #include "dispatcher_worker.hpp"
 #include "file_system.hpp"
 #include "firmware_health_check.hpp"
@@ -59,6 +68,109 @@ static constexpr uint16_t OMEGA_USB_PID = 0x0d32;
 // is live-adjustable from the calibration console instead.
 static constexpr float MANUAL_OFFSET_X = 0.0f;
 static constexpr float MANUAL_OFFSET_Y = 0.0f;
+
+#if CONFIG_OMEGA_STICK_CONSOLE_DRIVE
+// ---------------------------------------------------------------------------
+// Console drive (D27): in mouse mode the stick also presents a small USB drive
+// holding the calibration console page, so the console works with no internet.
+// The page is embedded in the app image; the `console` partition starts blank
+// and this fills it at boot. The file logic is components/omega_console_drive
+// (host-tested); this is only the ESP-specific adapter.
+// ---------------------------------------------------------------------------
+extern const uint8_t console_html_start[] asm("_binary_calibration_console_html_start");
+extern const uint8_t console_html_end[] asm("_binary_calibration_console_html_end");
+
+static constexpr const char *CONSOLE_DRIVE_PARTITION = "console";
+static constexpr const char *CONSOLE_DRIVE_BASE_PATH = "/console";
+static constexpr const char *CONSOLE_DRIVE_LABEL = "OMEGA STICK";
+static constexpr const char *CONSOLE_DRIVE_FILE = "omega_stick_console.html";
+// Device release (bcdDevice) when the drive is present; espp's default is 0x0100.
+// A new value makes hosts that cache descriptors by device release see a new one.
+static constexpr uint16_t CONSOLE_DRIVE_BCD_DEVICE = 0x0101;
+
+// Hosts see the drive read-only (TinyUSB asks this per LUN). Nothing a host
+// writes would survive anyway, since the next boot restores the page, and this
+// keeps the OS from adding files, wearing the flash or leaving a dirty volume.
+// The firmware writes the volume only in sync_console_drive(), before USB starts.
+extern "C" bool tud_msc_is_writable_cb(uint8_t /*lun*/) { return false; }
+
+// Make sure the `console` partition holds a FAT volume labelled OMEGA STICK with
+// the embedded page on it, then unmount so espp::UsbDevice can mount the
+// partition itself. Returns true only if every step succeeded; on false the
+// caller starts USB with no drive (the mouse never depends on it).
+static bool sync_console_drive() {
+  const auto start = std::chrono::steady_clock::now();
+  if (!esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT,
+                                CONSOLE_DRIVE_PARTITION)) {
+    printf("Console drive: no `%s` partition (a stick updated over USB keeps its older "
+           "partition table; one full flash adds it). Starting without the drive.\n",
+           CONSOLE_DRIVE_PARTITION);
+    return false;
+  }
+  esp_vfs_fat_mount_config_t mount_cfg = VFS_FAT_MOUNT_DEFAULT_CONFIG();
+  mount_cfg.format_if_mount_failed = true; // a blank partition has no filesystem yet
+  mount_cfg.max_files = 2;
+  wl_handle_t wl = WL_INVALID_HANDLE;
+  esp_err_t err = esp_vfs_fat_spiflash_mount_rw_wl(CONSOLE_DRIVE_BASE_PATH, CONSOLE_DRIVE_PARTITION,
+                                                   &mount_cfg, &wl);
+  if (err != ESP_OK) {
+    printf("Console drive: could not mount `%s`: %s. Starting without the drive.\n",
+           CONSOLE_DRIVE_PARTITION, esp_err_to_name(err));
+    return false;
+  }
+
+  bool ok = true;
+  const BYTE pdrv = ff_diskio_get_pdrv_wl(wl);
+  if (pdrv == 0xFF) {
+    printf("Console drive: no FatFs drive for `%s`.\n", CONSOLE_DRIVE_PARTITION);
+    ok = false;
+  } else {
+    // FAT stores the label upper-case, and CONSOLE_DRIVE_LABEL already is.
+    const std::string drive = std::to_string(pdrv) + ":";
+    char current[34] = {}; // large enough for any FF_LFN_UNICODE encoding of 11 characters
+    if (f_getlabel(drive.c_str(), current, nullptr) != FR_OK ||
+        std::string(current) != CONSOLE_DRIVE_LABEL) {
+      const FRESULT res = f_setlabel((drive + CONSOLE_DRIVE_LABEL).c_str());
+      if (res != FR_OK) {
+        printf("Console drive: setting the volume label failed (FRESULT %d).\n",
+               static_cast<int>(res));
+        ok = false;
+      }
+    }
+  }
+
+  bool rewritten = false;
+  if (ok) {
+    std::error_code sync_ec;
+    const std::span<const uint8_t> page(console_html_start,
+                                        static_cast<size_t>(console_html_end - console_html_start));
+    const std::string path = std::string(CONSOLE_DRIVE_BASE_PATH) + "/" + CONSOLE_DRIVE_FILE;
+    if (!espp::console_drive::sync_file(path, page, rewritten, sync_ec)) {
+      printf("Console drive: could not write %s: %s.\n", CONSOLE_DRIVE_FILE,
+             sync_ec.message().c_str());
+      ok = false;
+    }
+  }
+
+  // Unmounting flushes the volume, whether or not the steps above worked.
+  err = esp_vfs_fat_spiflash_unmount_rw_wl(CONSOLE_DRIVE_BASE_PATH, wl);
+  if (err != ESP_OK) {
+    printf("Console drive: unmount failed: %s.\n", esp_err_to_name(err));
+    ok = false;
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+  if (ok) {
+    printf("Console drive: %s %s (sync took %lld ms).\n", CONSOLE_DRIVE_FILE,
+           rewritten ? "written" : "already current", static_cast<long long>(ms));
+  } else {
+    printf("Console drive: sync failed after %lld ms. Starting without the drive.\n",
+           static_cast<long long>(ms));
+  }
+  return ok;
+}
+#endif // CONFIG_OMEGA_STICK_CONSOLE_DRIVE
 
 // The nudge-click logic (SENSITIVITY, INVERT_NUDGE_Y, classify_nudge, scroll
 // pacing), drift handling and the recalibration hand-off live in
@@ -858,6 +970,27 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
     hid_fn.poll_interval_ms = 10;
     usb_cfg.hid = hid_fn;
 
+#if CONFIG_OMEGA_STICK_CONSOLE_DRIVE
+    // Console drive (D27), mouse mode only. The sync runs before USB starts, so
+    // no host can touch the partition while it is written, and only a drive that
+    // verifiably holds the current page is advertised. Any failure leaves usb_cfg
+    // as it is without this option: the mouse never depends on the drive.
+    if (sync_console_drive()) {
+      espp::UsbDevice::MscMedium console_medium;
+      console_medium.type = espp::UsbDevice::MscMedium::Type::FlashPartition;
+      console_medium.partition_label = CONSOLE_DRIVE_PARTITION;
+      console_medium.base_path = CONSOLE_DRIVE_BASE_PATH;
+      // sync_console_drive() already formatted and labelled the volume. With an
+      // empty label and the host as owner, espp does not mount it a second time.
+      console_medium.initial_owner = espp::UsbDevice::MscOwner::Host;
+      espp::UsbDevice::MscFunction console_fn;
+      console_fn.interface_name = "omega-stick console";
+      console_fn.media.push_back(console_medium);
+      usb_cfg.msc = console_fn;
+      usb_cfg.bcd_device = CONSOLE_DRIVE_BCD_DEVICE;
+    }
+#endif
+
     // --------------------------------------------------------------------
     // Calibration console wiring (module 5), checked against usb_device.hpp
     // (espp/usb_device 1.3.8) and dispatcher_worker.hpp (espp/dispatcher
@@ -954,18 +1087,34 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
     cdc_fn.on_receive = [&cdc_link](std::span<const uint8_t> data) { cdc_link.push(data); };
     usb_cfg.cdc = cdc_fn; // re-assign now that on_receive is set
 
-    espp::UsbDevice usb(usb_cfg);
-    // cppcheck-suppress danglingLifetime ; run_omega_stick() never returns, so usb outlives usb_ptr
-    usb_ptr = &usb;
-
+    // An optional so a failed start with the console drive can be retried
+    // without it: a failed initialize() releases the drive and the driver, and
+    // the stick then starts as it does without the option.
+    std::optional<espp::UsbDevice> usb_storage;
     std::error_code usb_ec;
-    if (!usb.initialize(usb_ec)) {
+    while (true) {
+      usb_storage.emplace(usb_cfg);
+      // cppcheck-suppress danglingLifetime ; run_omega_stick() never returns
+      usb_ptr = &*usb_storage;
+      if (usb_storage->initialize(usb_ec)) {
+        break;
+      }
+      if (usb_cfg.msc) {
+        printf("WARNING: USB init with the console drive failed: %s. Retrying without it.\n",
+               usb_ec.message().c_str());
+        usb_ptr = nullptr;
+        usb_storage.reset();
+        usb_cfg.msc.reset();
+        usb_cfg.bcd_device = espp::UsbDevice::Config{}.bcd_device;
+        continue;
+      }
       printf("ERROR: USB init failed: %s\n", usb_ec.message().c_str());
       reject_if_pending("USB init failed");
       while (true) {
         std::this_thread::sleep_for(1s);
       }
     }
+    espp::UsbDevice &usb = *usb_storage;
 
     // Wait for the host to enumerate and open the HID endpoint.
     printf("Waiting for USB host...\n");
@@ -1068,6 +1217,10 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
     hid_fn.poll_interval_ms = 10;
 
     usb_cfg.hid = hid_fn;
+
+    // No console drive in XAC mode (D27). The Xbox Adaptive Controller is picky
+    // about composite devices, so this keeps the XAC descriptor as it was. Revisit
+    // after hardware testing of the drive in mouse mode.
 
     // Same calibration-console wiring as the mouse branch above (see the
     // comment there) -- kept here too so the console still works when the

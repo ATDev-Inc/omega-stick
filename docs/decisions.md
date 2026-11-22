@@ -598,6 +598,59 @@ calibration so the first console calibration keeps them, as the boot sweep did.
 The DIAGNOSTICS field is additive: older consoles stop after the reset list,
 and the console reads a payload without it as "not reported".
 
+## D27: In mouse mode the stick also presents a USB drive holding the console
+
+In mouse mode the stick is a mouse and a small USB drive at once (one more
+function in the composite device). The drive is named OMEGA STICK and holds one
+file, `omega_stick_console.html`, the calibration console, so the console can
+be opened with no internet (D14 stays: it is still one static page). The
+`OMEGA_STICK_CONSOLE_DRIVE` option (default on) controls it; off embeds nothing
+and presents no drive.
+
+- **Where the page lives.** It is embedded in the app image
+  (`EMBED_FILES`, about 270 KB) and copied onto a new `console` partition
+  (`data, fat, 1M`, appended to the end of `partitions.csv`, so no existing
+  offset moves). The partition starts blank and the firmware fills it. There is
+  no FAT image in the build and the release pipeline is untouched.
+- **Boot-time sync, before USB starts.** The firmware finds the partition,
+  mounts it (FAT over wear levelling, formatting a blank one), sets the label,
+  makes the file byte-identical to the embedded copy (compare in chunks, write
+  only if it is missing or differs, then verify), and unmounts. The file logic
+  is `components/omega_console_drive` (host-tested, D16); `main.cpp` holds only
+  the ESP adapter. A normal boot reads the file and writes nothing.
+- **The mouse never depends on the drive.** The `MscFunction` is added to the
+  USB configuration only if every step above succeeded. A missing partition
+  (a stick updated over USB keeps its old partition table), a mount, label or
+  write failure, or a failed USB start with the drive each end with USB
+  starting as it does without the option: the first logs one line and skips the
+  drive, the last retries once without it.
+- **Read-only to the host.** The firmware answers TinyUSB's `tud_msc_is_writable_cb`
+  with false. Nothing a host writes would survive (the next boot restores the
+  page), and a read-only drive avoids flash wear and a volume left dirty by an
+  unplugged cable. This is a TinyUSB hook, not an espp setting.
+- **Descriptor.** The MSC interface comes last, after CDC (two interfaces),
+  vendor and HID, so the existing interface numbers do not change. With the
+  drive, `bcdDevice` is 0x0101 (default 0x0100) so hosts that cache
+  descriptors by device release see a new one. The mouse-mode device then uses
+  5 of the 5 IN endpoints and 3 of the 5 OUT endpoints espp budgets for the
+  ESP32-S3, the limit espp calls "not recommended".
+- **XAC mode is unchanged.** There is no drive there: the Xbox Adaptive
+  Controller is picky about composite devices. Revisit after hardware testing
+  of mouse mode.
+
+**Why.** The console otherwise needs the internet (the Pages copy) or a
+downloaded file. A stick that carries its own console works offline and is
+always the version that matches its firmware.
+
+**Consequence.** A stick that already has the older partition table gets the
+drive only after one full flash (the table changes); until then it keeps
+working as before and logs why there is no drive. Updates over USB carry the
+embedded page and the drive code, roughly 350 KB more app image, which still
+fits the 1920 KB slot with about 39% free. The drive code (MSC, FAT, long file
+names) is compiled in even when the option is off. Hardware testing is pending:
+the endpoint budget at its limit, Windows, macOS and Linux enumeration with a
+drive present, and the HID mouse while the host reads the drive.
+
 ---
 
 ## Open question: compete with Willow, or collaborate?

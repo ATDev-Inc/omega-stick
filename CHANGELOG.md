@@ -11,6 +11,16 @@ what each part of the number means and how a release is cut.
 
 ### Added
 
+- **The stick carries its own console.** In mouse mode the stick now also
+  shows up as a small read-only USB drive named OMEGA STICK with the
+  calibration console on it (`omega_stick_console.html`), so the console opens
+  with no internet. The mouse works the same, and if anything about the drive
+  fails the stick starts as a plain mouse without it. XAC mode has no drive. A
+  stick that is already flashed keeps working without the drive until it is
+  flashed in full once (the flash layout gained a `console` partition, which
+  an update over USB cannot add), and updates over USB now carry roughly 350
+  KB more because the page is built into the firmware. The
+  `OMEGA_STICK_CONSOLE_DRIVE` build option turns it off.
 - **Calibration you can watch.** The console's Recalibration section now shows
   a live picture of the stick while a calibration runs: a dot for the sensor
   reading, the measured center and its noise circle, and a ring of 32

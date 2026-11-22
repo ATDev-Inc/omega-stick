@@ -45,6 +45,8 @@ no ESP-IDF and no hardware. They cover:
   `hid_descriptor_check.hpp`): a short-item parser totals the Input bits per
   Report ID and checks collection balance; applied to the XAC and mouse
   descriptors, whose bit totals must equal 8 * the bytes `get_report()` emits
+- Console drive file sync (`test_console_drive.cpp`): `components/omega_console_drive/include/console_drive.hpp`
+  against a temporary directory (missing, identical, different, same-size, unwritable).
 - Control core (`test_control.cpp`): `components/omega_control/include/omega_control.hpp`
   is the pure core of `main/main.cpp` (nudge click, per-report output, drift
   bookkeeping, recalibration hand-off). Tests drive `mouse_step`/`xac_step` and

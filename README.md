@@ -305,9 +305,20 @@ file in a Chromium-based browser (Chrome, Edge, Opera) from `file://`,
   notice next to this button until a calibration succeeds;
 - save the current settings to flash.
 
+### The console drive
+
+In mouse mode the stick is also a small USB drive named OMEGA STICK, read-only,
+holding `omega_stick_console.html`: open that file in Chrome or Edge to get the
+calibration console with no internet. The page is built into the firmware and
+copied onto the drive at boot, so it always matches the firmware. XAC mode has
+no drive. If the drive cannot be set up, the stick starts as a plain mouse
+without it. A stick flashed before the `console` partition existed needs one
+full flash to get the drive and works as before until then; see
+[docs/firmware-updates.md](docs/firmware-updates.md#the-console-partition-d27).
+
 ### Build options
 
-`idf.py menuconfig`, under "Omega Stick Configuration", has two options.
+`idf.py menuconfig`, under "Omega Stick Configuration", has three options.
 `OMEGA_STICK_BOOT_FLASH_WINDOW_S` (default 0, range 0 to 60) is how many
 seconds the firmware waits at boot before starting USB. While it waits, the
 built-in USB Serial/JTAG still owns the port, so `idf.py flash` works without
@@ -315,7 +326,10 @@ holding BOOT. As a developer, set it locally in `idf.py menuconfig` (your
 `sdkconfig` is gitignored); leave it at 0 for anything users run.
 `OMEGA_STICK_OTA` (default on) builds in firmware updates over USB; the
 `sdkconfig.no_ota` defaults fragment turns it off. See
-[docs/firmware-updates.md](docs/firmware-updates.md). The flash layout is in
+[docs/firmware-updates.md](docs/firmware-updates.md).
+`OMEGA_STICK_CONSOLE_DRIVE` (default on) makes the stick also present a small
+read-only USB drive with the calibration console on it, in mouse mode only (see
+[the console drive](#the-console-drive)). The flash layout is in
 [partitions.csv](partitions.csv) and assumes the 8 MB QT Py ESP32-S3.
 
 ## Repository layout
@@ -330,6 +344,9 @@ components/omega_calibration/
                           and the web calibration console (web/)
 components/omega_control/ the control loop's logic (nudge clicks, drift, recalibration
                           hand-off), pure and host-tested; main.cpp wires hardware to it
+components/omega_console_drive/
+                          keeps the console page on the stick's USB drive identical
+                          to the copy built into the firmware (host-tested)
 components/hid-rp-mouse/  HID mouse report descriptor and input report
 components/xac/           Xbox Adaptive Controller gamepad report
 tests/host/               desktop unit tests for the components above (no hardware needed)
@@ -346,7 +363,7 @@ models/                   STL files for the printed parts (joystick, magnet and 
 docs/                     product, requirements, decisions, and research documents
 assets/logo/              brand assets
 .github/workflows/        build, packaging and Pages publishing, size delta, static analysis, security scans, host, web, end-to-end and fuzz test CI
-partitions.csv            flash partition table (nvs, otadata, phy_init, two OTA app slots, littlefs, coredump)
+partitions.csv            flash partition table (nvs, otadata, phy_init, two OTA app slots, littlefs, coredump, console)
 sdkconfig.defaults        project-wide ESP-IDF configuration defaults
 ```
 

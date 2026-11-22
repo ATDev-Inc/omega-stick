@@ -25,7 +25,7 @@ Generated build output (`build/`, `build-host/`, `managed_components/`,
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Licenses of bundled and depended-on code |
 | [CMakeLists.txt](CMakeLists.txt) | ESP-IDF project file: the `COMPONENTS` list and the version string built from `version.txt` |
 | [version.txt](version.txt) | Firmware `MAJOR.MINOR.PATCH`; release tags must match it |
-| [partitions.csv](partitions.csv) | Flash layout: nvs, otadata, phy_init, two 1920 KB OTA app slots, 2 MB littlefs, 64 KB coredump |
+| [partitions.csv](partitions.csv) | Flash layout: nvs, otadata, phy_init, two 1920 KB OTA app slots, 2 MB littlefs, 64 KB coredump, 1 MB console (the USB drive, D27) |
 | [sdkconfig.defaults](sdkconfig.defaults) | Project-wide ESP-IDF configuration (target ESP32-S3, rollback enabled, and so on) |
 | [sdkconfig.no_ota](sdkconfig.no_ota) | Defaults fragment that turns off firmware updates over USB (`OMEGA_STICK_OTA`), used by the second CI build |
 | [dependencies.lock](dependencies.lock) | Exact versions of the registry components (espp pinned at 1.3.8) |
@@ -48,7 +48,7 @@ starts USB, and runs the polling loop that drives the control core.
 | Path | What it is |
 |---|---|
 | [main/main.cpp](main/main.cpp) | Sensor bring-up, calibration, USB setup, console wiring, and thin adapters around `omega_control` |
-| [main/CMakeLists.txt](main/CMakeLists.txt) | Component registration, and the littlefs image built from `files/` |
+| [main/CMakeLists.txt](main/CMakeLists.txt) | Component registration, the littlefs image built from `files/`, and the embedded console page when `OMEGA_STICK_CONSOLE_DRIVE` is on |
 | [main/Kconfig.projbuild](main/Kconfig.projbuild) | `OMEGA_STICK_BOOT_FLASH_WINDOW_S`, the optional boot delay before USB starts |
 | [main/idf_component.yml](main/idf_component.yml) | Registry dependencies (espp components, TinyUSB) |
 
@@ -63,6 +63,7 @@ top-level `CMakeLists.txt`.
 | [components/hid-rp-mouse/](components/hid-rp-mouse/) | HID mouse report descriptor and input report |
 | [components/xac/](components/xac/) | Xbox Adaptive Controller gamepad report |
 | [components/omega_control/](components/omega_control/) | Pure, host-tested control-loop logic: nudge clicks, drift correction, sensor faults, the output hold during updates, and the recalibration gate |
+| [components/omega_console_drive/](components/omega_console_drive/) | Keeps the console page on the stick's USB drive identical to the copy embedded in the firmware (compare, rewrite, verify); host-tested (D27) |
 | [components/omega_calibration/](components/omega_calibration/) | Calibration maths, persisted settings, the USB console protocol, the firmware health check, the reset log, and the browser console. See its [README](components/omega_calibration/README.md) |
 
 Inside `components/omega_calibration/`:

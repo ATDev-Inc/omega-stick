@@ -114,7 +114,8 @@ would run untrusted PR code with write access.
 ```
 main/main.cpp                 sensor bring-up, calibration, USB setup, and thin adapters that drive the control core
 main/Kconfig.projbuild        OMEGA_STICK_BOOT_FLASH_WINDOW_S (boot delay before USB starts, so idf.py flash works without BOOT) and
-                              OMEGA_STICK_OTA (updates over USB, on by default, D25; sdkconfig.no_ota turns it off)
+                              OMEGA_STICK_OTA (updates over USB, on by default, D25; sdkconfig.no_ota turns it off) and
+                              OMEGA_STICK_CONSOLE_DRIVE (mouse mode also presents a USB drive holding the console, on by default, D27)
 main/idf_component.yml        registry dependencies (espp/*, espressif/tinyusb); resolved set pinned in dependencies.lock
 components/tmag5273/          Hall-effect sensor driver
 components/hid-rp-mouse/      HID mouse report descriptor and input report
@@ -123,6 +124,8 @@ components/omega_calibration/ calibration maths, sensor fault monitor, persisted
                               the firmware health check, and the browser console (web/, protocol code in omega_protocol.js)
 components/omega_control/     pure, host-tested control-loop logic (nudge clicks, drift, sensor faults, output hold, the
                               recalibration gate) for both modes
+components/omega_console_drive/ pure, host-tested file sync for the console drive: compare, rewrite and verify the
+                              console page on the USB drive (decision D27); main.cpp holds the ESP adapter
 site/                         GitHub Pages landing page and first-flash page (ESP Web Tools), published by package_main.yml
 scripts/                      release_feed.mjs: builds latest.json, manifest.json and SHA256SUMS for the Pages site
 tests/host/                   desktop unit tests against the real espp code (stubs only for the OTA headers)
@@ -134,7 +137,8 @@ cmake/omega_host.cmake        shared desktop build of espp and the local compone
 docs/                         PRD, requirements, decisions, compliance, status, and research snapshots
 files/                        source directory for the littlefs image flashed with the app
 models/                       STL files for the printed parts
-partitions.csv                two OTA app slots of 1920 KB, littlefs 2 MB (calibration and settings files), coredump 64 KB
+partitions.csv                two OTA app slots of 1920 KB, littlefs 2 MB (calibration and settings files), coredump 64 KB,
+                              console 1 MB (the USB drive, last so no other offset moves)
 version.txt                   firmware MAJOR.MINOR.PATCH, see "Versioning" below
 sdkconfig.defaults            project-wide config; sdkconfig itself is gitignored
 ```
@@ -178,6 +182,15 @@ espp.
   `OmegaCalibration::MAX_CENTER_DEADZONE` (0.5) or a range value above
   `MAX_RANGE_DEADZONE` (0.1), `OmegaStore` ignores an out-of-range saved
   override at load, and the console checks the same limits.
+- **Console drive** (D27). In mouse mode only, `main.cpp` syncs the `console`
+  partition before USB starts (`sync_console_drive()`: mount, label, make
+  `omega_stick_console.html` match the embedded page via
+  `components/omega_console_drive`, unmount) and adds the `MscFunction` only if
+  every step succeeded; any failure, including a failed USB start with the
+  drive, leaves the stick a plain mouse. The mouse must never depend on the
+  drive. A stick updated over USB has the old partition table and no
+  `console` partition, so it gets no drive until flashed in full. XAC mode has
+  none.
 - **Input mode** (mouse or XAC) is read from the persisted settings once at
   boot and picks the USB descriptor. Changing it at runtime saves settings to
   flash and calls `esp_restart()`.

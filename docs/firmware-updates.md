@@ -58,6 +58,7 @@ The pieces:
 | `ota_1` | app | 1920 KB | App slot B |
 | `littlefs` | data | 2 MB | Saved calibration and settings |
 | `coredump` | data | 64 KB | Crash dumps |
+| `console` | data | 1 MB | The console drive: a FAT volume holding the calibration console page, shown as a USB drive in mouse mode (D27) |
 
 There is no factory partition. The device always runs from `ota_0` or `ota_1`,
 and an update goes to whichever one is not running.
@@ -72,6 +73,25 @@ idf.py -p PORT flash
 The `littlefs` partition moved in the new table, so **saved calibration and
 settings are lost in that one-time move**. Recalibrate and save again afterwards.
 Every later update goes over USB from the console and keeps the saved data.
+
+### The console partition (D27)
+
+`console` is the last partition, so every other offset is the same as in the
+table without it. An update over USB writes only the app slot, so **a stick
+that was flashed before this partition existed keeps its old table, and gets no
+console drive until it is flashed in full once** (`idf.py flash`, or the
+first-flash page). Until then it works as before: at boot the firmware finds no
+`console` partition, logs one line, and starts USB without the drive. A full
+flash does not touch the saved calibration and settings, since `littlefs` has
+not moved.
+
+The first boot after a full flash finds the partition blank, formats it, sets
+the label OMEGA STICK and writes `omega_stick_console.html`, all before USB
+starts. Every later boot compares the file with the copy embedded in the
+firmware and writes nothing if they match, so a firmware update that carries a
+newer console replaces the page on its next boot. The drive is read-only to
+the host. If any step fails the stick starts as a plain mouse. XAC mode has no
+drive. The `OMEGA_STICK_CONSOLE_DRIVE` option turns the whole thing off.
 
 ## Updating from the console
 
@@ -545,6 +565,10 @@ update that needs a serial flash (a partition table change) at the top.
   empty.
 - **The first move to the OTA partition table needs a full flash**, and it
   loses saved calibration and settings (see [Partition layout](#partition-layout)).
+- **The console drive needs a full flash once** on a stick that predates the
+  `console` partition; updates over USB cannot add it (see [The console
+  partition](#the-console-partition-d27)). Updates over USB also carry the
+  embedded console page, roughly 350 KB more than before.
 - **First flash is a separate path.** It uses the [flash
   page](#first-flash-and-recovery) or `idf.py`, and erases calibration and
   settings.

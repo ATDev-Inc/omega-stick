@@ -6,3 +6,4 @@ ota_0,    app,  ota_0,    0x10000,  1920K
 ota_1,    app,  ota_1,    ,         1920K
 littlefs, data, littlefs, ,         2M
 coredump, data, coredump, ,         64K
+console,  data, fat,      ,         1M

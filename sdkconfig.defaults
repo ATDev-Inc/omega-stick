@@ -26,11 +26,28 @@ CONFIG_TINYUSB_VENDOR_COUNT=2
 # for) when no host reads the vendor endpoint. See send_vendor_unsolicited in main.cpp.
 CONFIG_TINYUSB_VENDOR_TX_BUFSIZE=256
 CONFIG_TINYUSB_HID_COUNT=2
+# Console drive (D27, OMEGA_STICK_CONSOLE_DRIVE): the stick presents the
+# `console` flash partition as a USB drive. MSC support is compiled in either way;
+# the interface only appears in the descriptor when the option is on and the
+# boot-time sync succeeded.
+CONFIG_TINYUSB_MSC_ENABLED=y
+# One host write is one flash erase block (4 KiB), so the MSC buffer must hold
+# one wear-levelling sector.
+CONFIG_TINYUSB_MSC_BUFSIZE=4096
+# 4096-byte wear-levelling sectors: one erase and one write per sector instead of
+# a read-modify-erase of the 4 KiB block per 512-byte sector. These are also the
+# IDF defaults; they are spelled out because the drive depends on them.
+CONFIG_WL_SECTOR_SIZE_4096=y
+CONFIG_FATFS_SECTOR_4096=y
+# The volume label (OMEGA STICK) is written with f_setlabel().
+CONFIG_FATFS_USE_LABEL=y
+# The page is called omega_stick_console.html, which is not an 8.3 name.
+CONFIG_FATFS_LFN_HEAP=y
 CONFIG_ESPP_I2C_USE_NEW_API=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
-# Target is the 8 MB QT Py ESP32-S3; partitions.csv needs about 6.1 MB.
+# Target is the 8 MB QT Py ESP32-S3; partitions.csv needs about 6.9 MB.
 CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

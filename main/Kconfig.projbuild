@@ -30,4 +30,21 @@ config OMEGA_STICK_OTA
 
       The bootloader and partition table are the same either way.
 
+config OMEGA_STICK_CONSOLE_DRIVE
+    bool "Console drive: a small USB drive holding the calibration console"
+    default y
+    help
+      On by default. In mouse mode the stick also presents a small read-only
+      USB drive (label OMEGA STICK) with the calibration console page on it, so
+      the console can be opened with no internet. XAC mode has no drive.
+
+      The page is embedded in the app image (about 270 KB) and copied onto the
+      `console` partition at every boot, before USB starts, only when it
+      differs. If the partition is missing (a stick updated over USB keeps its
+      older partition table until it is flashed in full) or anything in that
+      step fails, the stick starts as a plain mouse with no drive.
+
+      Turn it off to embed nothing and present no drive. The partition table
+      is the same either way.
+
 endmenu
