@@ -150,7 +150,8 @@
 //   0x62 SET_POSITION_STREAM    : payload: u32 lease_ms. Starts (or renews)
 //                                 a LEASE: while it lasts the device sends
 //                                 CALIBRATION_PROGRESS stage 0 (live raw
-//                                 position) frames on THIS link every
+//                                 position, plus the mapped output once
+//                                 calibrated) frames on THIS link every
 //                                 POSITION_STREAM_PERIOD (50 ms) outside a
 //                                 sweep. The lease ends lease_ms after this
 //                                 request (clamped to MAX_POSITION_STREAM_
@@ -255,7 +256,7 @@
 //                OmegaCalibration::check_usable() reports success = 0 with
 //                that error's message and is not applied (D26).
 //   0xD4 CALIBRATION_PROGRESS - UNSOLICITED. Payload, little-endian, in this
-//                exact order (see build_progress_payload(); 179 bytes today):
+//                exact order (see build_progress_payload(); 187 bytes today):
 //                  u8  stage   0 live (no sweep running), 1 center_settle,
 //                              2 center_measure, 3 noise_settle,
 //                              4 noise_measure, 5 range_prepare,
@@ -266,7 +267,10 @@
 //                              noise_radius are meaningful), bit2
 //                              coverage_complete (every sector covered),
 //                              bit3 finish_available (FINISH_CALIBRATION
-//                              would be accepted right now)
+//                              would be accepted right now), bit4
+//                              output_valid (stage 0 only: output_x/
+//                              output_y are meaningful; set only when the
+//                              stick has a usable calibration)
 //                  u32 stage_elapsed_ms
 //                  u32 stage_total_ms   (0 = open-ended: stages 0, 6, 7)
 //                  f32 raw_x, raw_y     (raw sensor units)
@@ -288,6 +292,14 @@
 //                                       [i, i + 1) * 360 / sector_count
 //                                       degrees of atan2(y - center_y,
 //                                       x - center_x), raw +x towards +y)
+//                  f32 output_x, output_y
+//                                       (normalized -1..1: the stick
+//                                       position after the live
+//                                       calibration's range mapping and
+//                                       deadzones, as the control loop
+//                                       reads it, before any output hold
+//                                       or sensor-fault neutral; 0 unless
+//                                       output_valid)
 //                Hosts must stop parsing when the payload runs out: later
 //                firmware may append fields. During a calibration sweep it
 //                is sent on every link at each stage change and then every
@@ -456,8 +468,8 @@ public:
 
   /// Wire size of the CALIBRATION_PROGRESS payload this build sends.
   static constexpr size_t kProgressPayloadSize =
-      1 + 1 + 4 + 4 + 2 * 4 + 3 * 4 + 4 * 4 + 4 + 1 + OmegaCalibration::RANGE_SECTORS * 4;
-  static_assert(kProgressPayloadSize == 179);
+      1 + 1 + 4 + 4 + 2 * 4 + 3 * 4 + 4 * 4 + 4 + 1 + OmegaCalibration::RANGE_SECTORS * 4 + 2 * 4;
+  static_assert(kProgressPayloadSize == 187);
 
   /// How often the polling loop sends a live position on a link with a
   /// running SET_POSITION_STREAM lease.
@@ -805,9 +817,9 @@ public:
     std::vector<uint8_t> payload;
     payload.reserve(kProgressPayloadSize);
     payload.push_back(static_cast<uint8_t>(p.stage));
-    payload.push_back(static_cast<uint8_t>((p.raw_valid ? 0x01 : 0) | (p.center_valid ? 0x02 : 0) |
-                                           (p.coverage_complete ? 0x04 : 0) |
-                                           (p.finish_available ? 0x08 : 0)));
+    payload.push_back(static_cast<uint8_t>(
+        (p.raw_valid ? 0x01 : 0) | (p.center_valid ? 0x02 : 0) | (p.coverage_complete ? 0x04 : 0) |
+        (p.finish_available ? 0x08 : 0) | (p.output_valid ? 0x10 : 0)));
     stream::put_u32(payload, p.stage_elapsed_ms);
     stream::put_u32(payload, p.stage_total_ms);
     for (const float v : {p.raw_x, p.raw_y, p.center_x, p.center_y, p.noise_radius, p.min_x,
@@ -819,6 +831,8 @@ public:
     for (const float r : p.sector_max_radius) {
       put_f32(payload, r);
     }
+    put_f32(payload, p.output_x);
+    put_f32(payload, p.output_y);
     return payload;
   }
 
