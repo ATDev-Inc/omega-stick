@@ -660,9 +660,11 @@ test("SET_POSITION_STREAM and FINISH_CALIBRATION frames", () => {
                    concat(ascii("TO"), bytes(0x10, 5, 0x61), u32le(0)));
 });
 
+// o.out = [x, y] appends the mapped output (the current 187-byte layout);
+// without it the payload stops after the sectors, as the first v2 layout did.
 function progressPayload(o) {
   const n = o.sectors.length;
-  const b = new Uint8Array(2 + 8 + 36 + 4 + 1 + 4 * n);
+  const b = new Uint8Array(2 + 8 + 36 + 4 + 1 + 4 * n + (o.out ? 8 : 0));
   const v = new DataView(b.buffer);
   b[0] = o.stage; b[1] = o.flags;
   v.setUint32(2, o.elapsed, true); v.setUint32(6, o.total, true);
@@ -670,6 +672,7 @@ function progressPayload(o) {
   v.setUint32(46, o.mask >>> 0, true);
   b[50] = n;
   o.sectors.forEach((x, i) => v.setFloat32(51 + 4 * i, x, true));
+  if (o.out) o.out.forEach((x, i) => v.setFloat32(51 + 4 * n + 4 * i, x, true));
   return b;
 }
 const sample = {
@@ -692,6 +695,26 @@ test("parseCalibrationProgress: full 179-byte payload", () => {
   assert.equal(r.sectorCount, 32);
   assert.equal(r.sectors.length, 32);
   assert.equal(r.sectors[9], 9 / 8);
+  assert.equal(r.outputValid, false); assert.equal(r.outputX, 0); assert.equal(r.outputY, 0);
+});
+
+test("parseCalibrationProgress: 187-byte live payload carries the mapped output", () => {
+  const live = { ...sample, stage: 0, flags: 0b10011, out: [0.375, -0.625] };
+  const pl = progressPayload(live);
+  assert.equal(pl.length, 187);
+  const r = P.parseCalibrationProgress(pl);
+  assert.equal(r.stage, 0); assert.equal(r.rawValid, true); assert.equal(r.centerValid, true);
+  assert.equal(r.outputValid, true);
+  assert.deepEqual([r.outputX, r.outputY], [0.375, -0.625]);
+  assert.equal(r.rawX, 0.25); // the raw reading is still there
+  // The flag clear: the floats are read but not marked usable.
+  const noFlag = P.parseCalibrationProgress(progressPayload({ ...live, flags: 0b00011 }));
+  assert.equal(noFlag.outputValid, false);
+  // The flag set but the floats cut off (or older firmware): not usable.
+  const cut = P.parseCalibrationProgress(pl.subarray(0, 183));
+  assert.equal(cut.outputValid, false); assert.equal(cut.outputX, 0); assert.equal(cut.outputY, 0);
+  assert.equal(P.parseCalibrationProgress(pl.subarray(0, 179)).outputValid, false);
+  assert.equal(P.parseCalibrationProgress(Uint8Array.of(0, 0x10)).outputValid, false);
 });
 
 test("parseCalibrationProgress: flag bits decode independently", () => {
@@ -713,8 +736,9 @@ test("parseCalibrationProgress: tolerates short payloads and trailing bytes", ()
   const cut = P.parseCalibrationProgress(full.subarray(0, 51 + 4 * 5 + 2));
   assert.equal(cut.sectorCount, 32); assert.equal(cut.sectors.length, 5);
   // Later firmware appends fields: ignored.
-  const longer = new Uint8Array(full.length + 9); longer.set(full);
-  assert.deepEqual(P.parseCalibrationProgress(longer), P.parseCalibrationProgress(full));
+  const withOutput = progressPayload({ ...sample, out: [0.5, 0.5] });
+  const longer = new Uint8Array(withOutput.length + 9); longer.set(withOutput);
+  assert.deepEqual(P.parseCalibrationProgress(longer), P.parseCalibrationProgress(withOutput));
   // Unknown stage numbers keep working.
   assert.equal(P.parseCalibrationProgress(Uint8Array.of(42, 0)).stageName, "stage_42");
 });

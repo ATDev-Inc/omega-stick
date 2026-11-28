@@ -66,7 +66,7 @@ device advertises a different protocol version the page warns in its log.
 | Save current state to flash | `0x55 SAVE_TO_FLASH` | writes `omega_calibration.cfg` and `omega_settings.cfg` to the device's file system |
 | Re-run calibration | `0x56 START_CALIBRATION` | asynchronous. The result arrives later as an unsolicited `0xD1` frame. The device stays busy until the sweep finishes and refuses a second request (`device_or_resource_busy`); the page keeps the button disabled until the result arrives. While it runs the device sends an unsolicited `0xD4 CALIBRATION_PROGRESS` frame at every stage change and then every 50 ms: the stage and its countdown, the raw position, the measured center and noise radius, and the range sweep's axis extremes, per-sector maximum radius and which of the 32 sectors are covered |
 | Finish the range sweep | `0x61 FINISH_CALIBRATION` | the range sweep is open-ended: it ends by itself once every sector is covered and the stick is released (see below), after 90 s, or on this request, which makes it evaluate what it has at once. For a user who cannot reach every direction: half the sectors (16 of 32) still pass. Refused (`operation_not_permitted`) unless the range sweep is sampling, which `CALIBRATION_PROGRESS` shows as stage 6 with `finish_available` set |
-| Live position | `0x62 SET_POSITION_STREAM` | `u32 lease_ms`: outside a sweep, sends `CALIBRATION_PROGRESS` stage 0 frames (the raw position and the live calibration's center) on this link every 50 ms until the lease runs out, at most 10 s; the page renews it while it shows the position, and `0` stops it. Firmware without these messages (protocol version 1) does not answer them |
+| Live position | `0x62 SET_POSITION_STREAM` | `u32 lease_ms`: outside a sweep, sends `CALIBRATION_PROGRESS` stage 0 frames (the raw position and, once the stick is calibrated, the live calibration's center and the mapped position after range mapping and deadzones, normalized -1 to 1) on this link every 50 ms until the lease runs out, at most 10 s; the page renews it while it shows the position (the mapped position when there is one, the raw reading otherwise), and `0` stops it. Firmware without these messages (protocol version 1) does not answer them |
 
 Changes apply live but are lost on reboot until you save them to flash (or
 switch input mode, which saves first). The page re-reads the device state
@@ -87,7 +87,7 @@ version 1; module 5 is the default routing id only (decision D24 in
 incompatible wire format.
 
 The wire format (frame layout, every message and payload, the 80-byte STATE
-reply and the 179-byte CALIBRATION_PROGRESS) is documented at the top of
+reply and the 187-byte CALIBRATION_PROGRESS) is documented at the top of
 [calibration_service.hpp](include/calibration_service.hpp). The page's own
 header comment mirrors it.
 
