@@ -2681,107 +2681,31 @@ TEST(control_reversal_into_the_last_click_direction_is_refused_after_the_repeat_
   CHECK(!any_click_or_wheel(reports));
 }
 
-// ---- left-click drag in the direction of the push ---------------------------
+// ---- a held click that does not move never moves the cursor -----------------
 
-TEST(control_held_left_click_moves_in_the_push_direction_after_the_delay) {
-  oc::MouseState s = fresh_mouse();
-  enter_nudge(s, 0.0f, FORWARD_Y * 1.0f); // left click down at t = 100, settled at t = 200
-  const int delay = static_cast<int>(oc::DRAG_PUSH_DELAY.count());
-  int first_move = 0;
-  for (int t = 110; t <= 400 + delay; t += 10) {
-    const auto out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 1.0f, t));
-    CHECK_EQ(out.mouse.buttons, 0x01);
-    CHECK_EQ(out.mouse.dx, 0);
-    if (first_move == 0 && out.mouse.dy != 0) {
-      first_move = t;
+TEST(control_left_click_held_still_never_moves_the_cursor_however_long) {
+  // A long, still hold is how the host's click lock is engaged (Windows
+  // ClickLock, 200 ms to 2.2 s), so it must not move the cursor: part way out,
+  // at the end of travel, or on a diagonal.
+  const float holds[][2] = {{0.0f, 0.9f}, {0.0f, 1.0f}, {0.6f, 0.8f}};
+  for (const float *h : holds) {
+    oc::MouseState s = fresh_mouse();
+    enter_nudge(s, h[0], FORWARD_Y * h[1]);
+    CHECK(s.nudge == NudgeDirection::FORWARD);
+    for (int t = 110; t <= 3000; t += 10) {
+      const auto out = oc::mouse_step(s, input(h[0], FORWARD_Y * h[1], t));
+      CHECK_EQ(out.mouse.buttons, 0x01);
+      CHECK_EQ(out.mouse.dx, 0);
+      CHECK_EQ(out.mouse.dy, 0);
     }
-    CHECK_EQ(out.mouse.dy, first_move == 0 ? 0 : static_cast<int>(FORWARD_Y * oc::DRAG_PUSH_SPEED));
+    // Let go: still no movement on the way back.
+    int t = 3010;
+    for (const float m : {0.5f, 0.2f, 0.0f, 0.0f}) {
+      const auto out = oc::mouse_step(s, input(h[0] * m, FORWARD_Y * h[1] * m, t));
+      CHECK_EQ(out.mouse.buttons, 0);
+      CHECK_EQ(out.mouse.dx, 0);
+      CHECK_EQ(out.mouse.dy, 0);
+      t += 10;
+    }
   }
-  // The delay runs from the last poll on which the anchor still followed the stick.
-  CHECK_EQ(first_move, 190 + delay);
-}
-
-TEST(control_left_click_held_short_of_the_end_of_travel_never_moves_by_itself) {
-  // Anchored at 0.9, under DRAG_PUSH_MIN_ANCHOR: there is room to push further
-  // out to drag, so however long the hold, a still stick is a still cursor.
-  oc::MouseState s = fresh_mouse();
-  enter_nudge(s, 0.0f, FORWARD_Y * 0.9f);
-  for (int t = 110; t <= 3000; t += 10) {
-    const auto out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f, t));
-    CHECK_EQ(out.mouse.buttons, 0x01);
-    CHECK_EQ(out.mouse.dx, 0);
-    CHECK_EQ(out.mouse.dy, 0);
-  }
-}
-
-TEST(control_a_click_shorter_than_the_push_delay_never_moves_the_cursor) {
-  oc::MouseState s = fresh_mouse();
-  enter_nudge(s, 0.0f, FORWARD_Y * 1.0f);
-  const int delay = static_cast<int>(oc::DRAG_PUSH_DELAY.count());
-  int t = 110;
-  for (; t < 190 + delay; t += 10) {
-    const auto out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 1.0f, t));
-    CHECK_EQ(out.mouse.buttons, 0x01);
-    CHECK_EQ(out.mouse.dx, 0);
-    CHECK_EQ(out.mouse.dy, 0);
-  }
-  for (const float m : {0.5f, 0.0f, 0.0f}) {
-    const auto out = oc::mouse_step(s, input(0.0f, FORWARD_Y * m, t));
-    CHECK_EQ(out.mouse.buttons, 0);
-    CHECK_EQ(out.mouse.dx, 0);
-    CHECK_EQ(out.mouse.dy, 0);
-    t += 10;
-  }
-}
-
-TEST(control_push_drag_stops_when_steered_or_eased_back_and_waits_again) {
-  oc::MouseState s = fresh_mouse();
-  enter_nudge(s, 0.0f, FORWARD_Y * 1.0f);
-  const int delay = static_cast<int>(oc::DRAG_PUSH_DELAY.count());
-  const int push_dy = static_cast<int>(FORWARD_Y * oc::DRAG_PUSH_SPEED);
-  int t = 110;
-  oc::StepOutput out;
-  for (; t <= 300 + delay; t += 10) {
-    out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 1.0f, t));
-  }
-  CHECK_EQ(out.mouse.dy, push_dy);
-  // Steered sideways: the drag follows the stick's offset from the anchor.
-  out = oc::mouse_step(s, input(0.5f, FORWARD_Y * 1.0f, t));
-  CHECK_EQ(out.mouse.buttons, 0x01);
-  CHECK(out.mouse.dx > 0);
-  CHECK_EQ(out.mouse.dy, 0);
-  const int steered_at = t;
-  // Back at the anchor: still, until the delay has passed again.
-  for (t += 10; t < steered_at + delay; t += 10) {
-    out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 1.0f, t));
-    CHECK_EQ(out.mouse.dx, 0);
-    CHECK_EQ(out.mouse.dy, 0);
-  }
-  out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 1.0f, t));
-  CHECK_EQ(out.mouse.dy, push_dy);
-  // Eased back short of the push: the button stays down, the cursor stops,
-  // and going back out waits for the delay again.
-  out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.85f, t + 10));
-  CHECK_EQ(out.mouse.buttons, 0x01);
-  CHECK_EQ(out.mouse.dy, 0);
-  out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 1.0f, t + 20));
-  CHECK_EQ(out.mouse.buttons, 0x01);
-  CHECK_EQ(out.mouse.dy, 0);
-}
-
-TEST(control_push_drag_follows_a_diagonal_push) {
-  oc::MouseState s = fresh_mouse();
-  enter_nudge(s, 0.6f, FORWARD_Y * 0.8f); // forward of the diagonal: a left click
-  CHECK(s.nudge == NudgeDirection::FORWARD);
-  const int delay = static_cast<int>(oc::DRAG_PUSH_DELAY.count());
-  int sum_dx = 0, sum_dy = 0;
-  for (int t = 110; t < 190 + delay + 200; t += 10) {
-    const auto out = oc::mouse_step(s, input(0.6f, FORWARD_Y * 0.8f, t));
-    sum_dx += out.mouse.dx;
-    sum_dy += out.mouse.dy;
-  }
-  // 20 reports at DRAG_PUSH_SPEED along (0.6, 0.8): fractions of a count carry over.
-  const float n = 20.0f * oc::DRAG_PUSH_SPEED;
-  CHECK(std::abs(sum_dx - static_cast<int>(std::lround(0.6f * n))) <= 1);
-  CHECK(std::abs(sum_dy - static_cast<int>(std::lround(FORWARD_Y * 0.8f * n))) <= 1);
 }

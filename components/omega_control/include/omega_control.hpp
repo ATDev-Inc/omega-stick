@@ -142,22 +142,13 @@ inline constexpr std::chrono::milliseconds NUDGE_MAX_TIME = espp::OmegaCalibrati
 // passed the anchor follows the stick, so a plain push and release clicks
 // without moving the cursor. DRAG_DEADZONE also keeps a hand holding the push
 // still from creeping.
+//
+// A click held still never moves the cursor, however long it is held: a long,
+// still hold is how the host's own click lock (Windows ClickLock) is engaged,
+// so the firmware must not give that gesture a meaning of its own. One
+// consequence is that a push already at the end of the stick's travel cannot
+// drag further in its own direction (up the screen).
 inline constexpr float DRAG_DEADZONE = 0.1f;
-
-// A push that is already at the end of the stick's travel cannot go further
-// out, so the anchor alone gives no way to drag in the direction of the push
-// (up the screen). Only for such an anchor (magnitude DRAG_PUSH_MIN_ANCHOR or
-// more), holding the stick at it (within DRAG_DEADZONE) for DRAG_PUSH_DELAY
-// starts the cursor moving in the anchor's direction, DRAG_PUSH_SPEED counts
-// per report, for as long as the stick stays there. Steering away or easing
-// back stops it, and the delay starts again. A click held short of the end of
-// travel never moves by itself: pushing further out is what drags there. The
-// cost is that a click held still at the end of travel for longer than the
-// delay does move the cursor. All three values are first guesses that have not
-// been tuned on hardware.
-inline constexpr float DRAG_PUSH_MIN_ANCHOR = 0.95f;
-inline constexpr std::chrono::milliseconds DRAG_PUSH_DELAY{500};
-inline constexpr float DRAG_PUSH_SPEED = 2.0f;
 
 // A quick change of direction passes through center, and the rise from there
 // to the other side looks like a nudge; so does the spring overshoot after a
@@ -709,12 +700,8 @@ struct MouseState {
   std::int32_t owed_dx{0}, owed_dy{0};
   // HELD: when the nudge started.
   Clock::time_point nudge_start{};
-  // HELD, left click: the stick position the drag moves the cursor relative
-  // to, since when the stick has stayed there (DRAG_PUSH_DELAY), and the part
-  // of a count the push drag has not sent yet.
+  // HELD, left click: the stick position the drag moves the cursor relative to.
   float anchor_x{0.0f}, anchor_y{0.0f};
-  Clock::time_point push_since{};
-  float push_frac_x{0.0f}, push_frac_y{0.0f};
   // SETTLING: the lowest magnitude seen since the nudge ended, and whether a
   // fast rise is being followed (pending_base/pending_start then hold where
   // it started, ready to be carried into PENDING).
@@ -851,47 +838,26 @@ inline void reset_gesture(MouseState &s, float x, float y, Clock::time_point now
   s.initialised = true;
 }
 
-// The cursor movement of a held left click, see DRAG_DEADZONE and
-// DRAG_PUSH_DELAY. Called on every poll of the hold.
+// The cursor movement of a held left click, see DRAG_DEADZONE. Called on
+// every poll of the hold.
 inline void drag_step(MouseState &s, const StepInput &in, float cur_mag, MouseReport &mouse) {
   const float jx = in.stick.x;
   const float jy = in.stick.y;
-  const auto restart_push = [&s, &in] {
-    s.push_since = in.now;
-    s.push_frac_x = 0.0f;
-    s.push_frac_y = 0.0f;
-  };
   if (in.now - s.nudge_start < clamped_nudge_time(in.settings)) {
     // Still the click itself: the anchor follows the stick.
     s.anchor_x = jx;
     s.anchor_y = jy;
-    restart_push();
     return;
   }
-  const float anchor_mag = std::hypot(s.anchor_x, s.anchor_y);
   const float ex = jx - s.anchor_x;
   const float ey = jy - s.anchor_y;
   const float offset = std::hypot(ex, ey);
-  if (offset > DRAG_DEADZONE) {
-    restart_push();
-    // Easing back from the push (short of the anchor's magnitude) does not
-    // drag; the exit threshold releases the button.
-    if (cur_mag >= anchor_mag - DRAG_DEADZONE) {
-      const float scale = (offset - DRAG_DEADZONE) / offset * SENSITIVITY;
-      mouse.dx = to_delta(ex * scale);
-      mouse.dy = to_delta(ey * scale);
-    }
-    return;
-  }
-  // Held at an anchor at the end of travel: after the delay, move in the
-  // direction of the push.
-  if (anchor_mag >= DRAG_PUSH_MIN_ANCHOR && in.now - s.push_since >= DRAG_PUSH_DELAY) {
-    s.push_frac_x += DRAG_PUSH_SPEED * s.anchor_x / anchor_mag;
-    s.push_frac_y += DRAG_PUSH_SPEED * s.anchor_y / anchor_mag;
-    mouse.dx = to_delta(s.push_frac_x);
-    mouse.dy = to_delta(s.push_frac_y);
-    s.push_frac_x -= static_cast<float>(mouse.dx);
-    s.push_frac_y -= static_cast<float>(mouse.dy);
+  // Easing back from the push (short of the anchor's magnitude) does not
+  // drag; the exit threshold releases the button.
+  if (offset > DRAG_DEADZONE && cur_mag >= std::hypot(s.anchor_x, s.anchor_y) - DRAG_DEADZONE) {
+    const float scale = (offset - DRAG_DEADZONE) / offset * SENSITIVITY;
+    mouse.dx = to_delta(ex * scale);
+    mouse.dy = to_delta(ey * scale);
   }
 }
 

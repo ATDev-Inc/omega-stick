@@ -52,14 +52,12 @@ what each part of the number means and how a release is cut.
   pushed: after a moment, steering sideways or further out moves the cursor
   with the button still down, so you can highlight text or drag things.
   Easing the stick back stops the cursor before the button lets go, so
-  returning to center does not drag. When the push is already at the end of
-  the stick's travel there is no further out to go, so holding it still there
-  for about half a second starts the cursor moving slowly in the direction of
-  the push, which lets you drag upward; steering away or easing back stops it.
-  A quick push and release is still a plain click that does not move the
-  cursor, and so is a click held short of the end of travel, however long. A
-  click held still at the very end of travel for longer than that half second
-  does move the cursor.
+  returning to center does not drag. A quick push and release is still a
+  plain click that does not move the cursor, and a click held still never
+  moves it however long you hold, so holding a click to engage your
+  computer's click lock (ClickLock on Windows) works as before. A push that is
+  already at the end of the stick's travel cannot drag further in its own
+  direction (up the screen); push part way, or use click lock, for that.
   ([#131](https://github.com/ATDev-Inc/omega-stick/pull/131),
   [#132](https://github.com/ATDev-Inc/omega-stick/pull/132))
 - **Keep your own copy of the console.** The console has a new "Save a copy of
