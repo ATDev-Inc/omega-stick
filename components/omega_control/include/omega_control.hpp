@@ -6,7 +6,7 @@
 // touches hardware sits behind the Ports interface, which main.cpp implements
 // (EspPorts) and the host tests fake.
 //
-// Time is always injected (StepInput::now), so tests drive the nudge window
+// Time is always injected (StepInput::now), so tests drive the nudge timing
 // and drift dwell without sleeping.
 
 #include <algorithm>
@@ -82,51 +82,114 @@ inline constexpr float SENSITIVITY = 15.0f;
 // flipped, set INVERT_NUDGE_Y to true rather than touching the logic below.
 inline constexpr bool INVERT_NUDGE_Y = false;
 
-// The enter threshold (delta), exit threshold (absolute), and measurement
-// time window live in espp::OmegaCalibration::DeviceSettings
-// (nudge_distance_threshold / nudge_exit_threshold / nudge_hold_time) so the
-// calibration console can tune them live. They arrive via StepInput::settings.
+// The enter threshold (delta), exit threshold (absolute), and nudge time live
+// in espp::OmegaCalibration::DeviceSettings (nudge_distance_threshold /
+// nudge_exit_threshold / nudge_hold_time) so the calibration console can tune
+// them live. They arrive via StepInput::settings.
 //
-// Detection is checked on every poll: a nudge starts when the magnitude has
-// risen by at least the enter threshold over the trailing time window (the
-// current magnitude minus the lowest one in the last nudge_hold_time). A
-// trailing window cannot split a push in two, so the whole rise counts
-// however the push lines up with the polls. A nudge is held for at least
-// nudge_hold_time and then released as soon as the magnitude is at or below
-// the exit threshold.
+// A nudge is a fast push: the stick's magnitude rises by the enter threshold
+// within the nudge time. It is checked on every poll, and the cursor is kept
+// still around it in three ways (NudgePhase below):
 //
-// A held left click (forward) drags: once it has been held for
-// nudge_hold_time, the stick moves the cursor relative to where it was then
+//   PENDING   a fast rise has started and may still become a nudge. Cursor
+//             movement is withheld, not sent. If the rise turns out too slow
+//             or stops short, the withheld movement is sent after all, so a
+//             push that is not a nudge loses nothing, it only starts late (by
+//             at most the nudge time).
+//   HELD      the nudge is active: button down or wheel ticks. It lasts at
+//             least the nudge time, then ends once the stick is at or below
+//             the exit threshold. The cursor stays still, except for the drag
+//             of a held left click (below).
+//   SETTLING  the nudge has ended but the stick is still on its way back.
+//             The cursor stays still until the stick is at rest, or is pushed
+//             out again by NUDGE_SETTLE_BREAKOUT (the way out if it never
+//             comes to rest). A fast rise that begins while settling is
+//             followed from where it started, so a second nudge made before
+//             the stick is back at rest is measured in full.
+//
+// The loop only sees the stick once per poll, so a rise that crosses the enter
+// threshold between two consecutive polls counts as within the nudge time even
+// when the nudge time is shorter than that interval (the console's smallest
+// step, 10 ms, is a little shorter than a real poll interval).
+
+// A rise slower than this fraction of the slowest possible nudge (enter
+// threshold / nudge time) is ordinary cursor movement: it neither starts a
+// PENDING gesture nor keeps one alive. Below 1 so that a nudge which starts
+// gently, or slows near its peak, is not given up on early.
+inline constexpr float NUDGE_PACE_FRACTION = 0.5f;
+
+// How far the stick must be pushed out again, above the lowest magnitude seen
+// since the nudge ended, for SETTLING to give the cursor back before the stick
+// has come to rest. Large enough that an unsteady hold does not trip it.
+inline constexpr float NUDGE_SETTLE_BREAKOUT = 0.2f;
+
+// The nudge time is clamped to this range inside the control loop. The lower
+// bound keeps the arithmetic finite. The upper bound limits how long cursor
+// movement can be withheld. SET_NUDGE_SETTINGS and DeviceSettings::load already
+// keep the saved value within OmegaCalibration::MIN_NUDGE_TIME..MAX_NUDGE_TIME;
+// the clamp here covers a StepInput built any other way (tests, the simulator).
+inline constexpr std::chrono::milliseconds NUDGE_MIN_TIME{1};
+inline constexpr std::chrono::milliseconds NUDGE_MAX_TIME = espp::OmegaCalibration::MAX_NUDGE_TIME;
+
+// A held left click (forward) drags: once it has been held for the nudge time,
+// the stick moves the cursor relative to where it was on the poll before that
 // (the anchor), so pushing, holding and steering sideways or further out
-// highlights text. Easing back from the push stops the cursor (once the stick
-// is DRAG_DEADZONE short of the anchor's magnitude), so returning to center
-// never drags; the button stays down until the stick is at or below the exit
-// threshold, where it lets go. Pushing back out resumes dragging. Until the
-// hold has passed the anchor follows the stick, so a plain push and release
-// clicks without moving the cursor. DRAG_DEADZONE also keeps a hand holding
-// the push still from creeping.
+// highlights text.
+// Easing back from the push stops the cursor (once the stick is DRAG_DEADZONE
+// short of the anchor's magnitude), so returning to center never drags; the
+// button stays down until the stick is at or below the exit threshold, where
+// it lets go. Pushing back out resumes dragging. Until the nudge time has
+// passed the anchor follows the stick, so a plain push and release clicks
+// without moving the cursor. DRAG_DEADZONE also keeps a hand holding the push
+// still from creeping.
 inline constexpr float DRAG_DEADZONE = 0.1f;
+
+// A push that is already at the end of the stick's travel cannot go further
+// out, so the anchor alone gives no way to drag in the direction of the push
+// (up the screen). Only for such an anchor (magnitude DRAG_PUSH_MIN_ANCHOR or
+// more), holding the stick at it (within DRAG_DEADZONE) for DRAG_PUSH_DELAY
+// starts the cursor moving in the anchor's direction, DRAG_PUSH_SPEED counts
+// per report, for as long as the stick stays there. Steering away or easing
+// back stops it, and the delay starts again. A click held short of the end of
+// travel never moves by itself: pushing further out is what drags there. The
+// cost is that a click held still at the end of travel for longer than the
+// delay does move the cursor. All three values are first guesses that have not
+// been tuned on hardware.
+inline constexpr float DRAG_PUSH_MIN_ANCHOR = 0.95f;
+inline constexpr std::chrono::milliseconds DRAG_PUSH_DELAY{500};
+inline constexpr float DRAG_PUSH_SPEED = 2.0f;
 
 // A quick change of direction passes through center, and the rise from there
 // to the other side looks like a nudge; so does the spring overshoot after a
 // nudge is released. To tell them apart, mouse_step() keeps the last
 // REVERSAL_HISTORY good samples and refuses a nudge when one of them:
-//  - was taken before the start of the rise (the lowest sample in the
-//    trailing window) and no more than nudge_hold_time before it, so a curved
-//    push cannot veto itself with its own path and the veto expires;
+//  - was taken at or before the start of the rise (where the PENDING gesture
+//    began) and no more than the nudge time before it, so a curved push cannot
+//    veto itself with its own path and the veto expires;
 //  - is at least REVERSAL_OUT_MAGNITUDE (the rest level of
 //    NUDGE_CAL_REST_MAGNITUDE) farther out than where the rise started, so a
 //    stick resting off center does not veto itself; and
 //  - points more than 60 degrees (REVERSAL_MIN_ANGLE_COS) away from the
 //    current position, so a diagonal push jittering across a quadrant boundary
 //    still clicks.
-// A push from rest or from a small offset has no such sample, so it clicks.
-// The look-back is exact, so a slow swing through center is refused as well as
-// a fast one. 256 samples cover twice MAX_NUDGE_TIME (1000 ms) at the 10 ms
-// poll; polling faster only shortens the look-back.
+// A push from rest or from a small offset has no such sample, so it clicks. A
+// refused rise is ordinary movement: what it withheld is sent, and it stays
+// refused for as long as it keeps rising fast, so the rest of the same swing
+// cannot click from a later start. 256 samples cover twice MAX_NUDGE_TIME
+// (1000 ms) at the 10 ms poll; polling faster only shortens the look-back.
 inline constexpr std::size_t REVERSAL_HISTORY = 256;
 inline constexpr float REVERSAL_OUT_MAGNITUDE = 0.1f;
 inline constexpr float REVERSAL_MIN_ANGLE_COS = 0.5f;
+
+// The exception is a repeat: a rise in the same direction as the nudge just
+// released, starting within REPEAT_NUDGE_WINDOW of that release. The stick's
+// own overshoot past center after the first click would otherwise veto the
+// second click of a double-click. For a repeat, a sample taken after the
+// release does not refuse the rise; it only makes it wait until the stick is
+// farther out than that sample was. A deliberate second push passes the
+// overshoot and clicks; the spring's next, smaller bounce does not. Samples
+// from before the release refuse a repeat like any other rise.
+inline constexpr std::chrono::milliseconds REPEAT_NUDGE_WINDOW{500};
 
 // The polling loop runs every 10ms. Emitting a wheel tick on every single
 // poll while a scroll nudge is held would scroll far too fast, so a tick is
@@ -143,6 +206,10 @@ inline constexpr int SAVE_EVERY_N_NUDGES = 20;
 /// The values are also the NUDGE_CALIBRATION frame's direction bytes
 /// (OmegaCalibration::NudgeCalibrationReport), so never renumber them.
 enum class NudgeDirection : std::uint8_t { NONE = 0, LEFT = 1, RIGHT = 2, FORWARD = 3, BACK = 4 };
+
+/// Where the nudge gesture is, see the overview above. IDLE is ordinary cursor
+/// movement.
+enum class NudgePhase { IDLE, PENDING, HELD, SETTLING };
 
 // Classifies a normalized (x, y) stick position into one of the four cardinal
 // nudge directions. Only called once the stick's magnitude has already
@@ -173,8 +240,11 @@ inline NudgeDirection classify_nudge(float x, float y) {
 // back to rest. It counts when its peak reached NUDGE_CAL_MIN_PEAK in the
 // direction asked for (classify_nudge() at the peak).
 //
-// Each counted nudge, with the rest just before it, is then measured the way
-// mouse_step()'s trailing-window detector sees it (window_rise()):
+// Each counted nudge, with the rest just before it, is then measured by its
+// largest rise within a window of time (window_rise()). mouse_step() measures
+// a rise from the poll before it first rose fast, and wants it to keep at
+// least NUDGE_PACE_FRACTION of the pace, so it can see a little less of a push
+// than this does; NUDGE_CAL_ENTER_MARGIN leaves room for that.
 //  - nudge_hold_time is the shortest window from NUDGE_CAL_MIN_WINDOW to
 //    NUDGE_CAL_MAX_WINDOW whose median nudge rises within
 //    NUDGE_CAL_WINDOW_FRACTION of what the longest window sees. A longer
@@ -236,8 +306,8 @@ struct NudgeTuning {
   std::chrono::milliseconds hold_time{0};
 };
 
-/// The largest rise mouse_step()'s detector would see in `trace` with this
-/// window: the most any sample exceeds the lowest one within `window` before
+/// The largest rise in `trace` within this window of time: the most any
+/// sample exceeds the lowest one within `window` before
 /// it (itself included). Samples before trace[0] count as trace[0], so a trace
 /// should start with at least `window` of the rest before the push.
 inline float window_rise(const std::vector<NudgeSample> &trace, std::chrono::milliseconds window) {
@@ -615,19 +685,50 @@ struct CommonState {
 struct MouseState {
   CommonState common{MOUSE_SENSOR_FAULT_CONFIG};
   // Current nudge-click state. This persists across polling iterations so a
-  // held nudge stays held.
+  // held nudge stays held. `nudge` is a direction exactly while phase is HELD.
   NudgeDirection nudge{NudgeDirection::NONE};
+  NudgePhase phase{NudgePhase::IDLE};
   int scroll_poll_count{0};
-  /// The detector's trailing window: recent magnitudes, increasing, so
-  /// recent.front() is the lowest one in the last nudge_hold_time.
-  struct MagnitudeSample {
-    Clock::time_point at{};
-    float magnitude{0.0f};
-  };
-  std::deque<MagnitudeSample> recent;
+  // The previous poll's magnitude and time: a rise is measured against it.
+  float last_mag{0.0f};
+  Clock::time_point last_time{};
+  // PENDING: the magnitude and time the rise started from, and whether the
+  // previous poll already saw the full enter threshold (a nudge needs two
+  // polls in a row, so one bad sample cannot click).
+  float pending_base{0.0f};
+  Clock::time_point pending_start{};
+  bool pending_reached{false};
+  // PENDING: cursor movement withheld for the current gesture. It is dropped
+  // if the gesture becomes a nudge (it was the nudge itself), and moved into
+  // owed_dx/owed_dy if it does not.
+  std::int32_t pending_dx{0}, pending_dy{0};
+  // Ordinary movement still to be sent: what a gesture that was not a nudge
+  // withheld, less what has gone out since. Kept apart from pending_dx/dy so
+  // a nudge that starts before it has drained cannot discard it; it waits
+  // through that nudge and goes out when the cursor is given back.
+  std::int32_t owed_dx{0}, owed_dy{0};
+  // HELD: when the nudge started.
+  Clock::time_point nudge_start{};
+  // HELD, left click: the stick position the drag moves the cursor relative
+  // to, since when the stick has stayed there (DRAG_PUSH_DELAY), and the part
+  // of a count the push drag has not sent yet.
+  float anchor_x{0.0f}, anchor_y{0.0f};
+  Clock::time_point push_since{};
+  float push_frac_x{0.0f}, push_frac_y{0.0f};
+  // SETTLING: the lowest magnitude seen since the nudge ended, and whether a
+  // fast rise is being followed (pending_base/pending_start then hold where
+  // it started, ready to be carried into PENDING).
+  float settle_min{0.0f};
+  bool settle_rise{false};
+  // The nudge released last, and when (REPEAT_NUDGE_WINDOW).
+  NudgeDirection released_nudge{NudgeDirection::NONE};
+  Clock::time_point released_at{};
+  // A rise was refused as a reversal and has kept rising fast since.
+  bool refused_rise{false};
   /// The last REVERSAL_HISTORY good samples, a ring buffer, for the reversal
-  /// veto (is_reversal()). restart_nudge_history() leaves it alone: it is what
-  /// catches the overshoot right after a release.
+  /// veto (check_reversal()). reset_gesture() leaves it alone: the look-back
+  /// is bounded in time, so samples from before a reset only matter while
+  /// they are recent.
   struct HistorySample {
     Clock::time_point at{};
     float x{0.0f}, y{0.0f}, magnitude{0.0f};
@@ -635,10 +736,6 @@ struct MouseState {
   std::array<HistorySample, REVERSAL_HISTORY> history{};
   std::size_t history_head{0}; ///< next slot to write
   std::size_t history_count{0};
-  /// When the held nudge started, and (left click) the stick position the
-  /// drag moves the cursor relative to.
-  Clock::time_point nudge_since{};
-  float anchor_x{0.0f}, anchor_y{0.0f};
   bool initialised{false};
   /// A running nudge calibration takes over the tick (neutral output).
   NudgeCalibrator nudge_calibration;
@@ -667,43 +764,44 @@ inline std::int8_t to_delta(float v) {
   return static_cast<std::int8_t>(i);
 }
 
-// Restarts the nudge detector's trailing window at this sample, so the next
-// rise is measured from here (after a recalibration, a hold, a fault, or with
-// nudge clicks off): a stick that is still pushed cannot click by itself.
-inline void restart_nudge_history(MouseState &s, float x, float y, Clock::time_point now) {
-  s.recent.clear();
-  s.recent.push_back({now, std::hypot(x, y)});
-  s.initialised = true;
+// The nudge time the control loop works with (see NUDGE_MIN_TIME).
+inline std::chrono::milliseconds clamped_nudge_time(const DeviceSettings &settings) {
+  return std::clamp(settings.nudge_hold_time, NUDGE_MIN_TIME, NUDGE_MAX_TIME);
 }
 
-// Cursor movement for a stick offset from the drag anchor.
-inline void drag_delta(float ex, float ey, MouseReport &mouse) {
-  const float m = std::hypot(ex, ey);
-  if (m <= DRAG_DEADZONE) {
-    return;
-  }
-  const float scale = (m - DRAG_DEADZONE) / m * SENSITIVITY;
-  mouse.dx = to_delta(ex * scale);
-  mouse.dy = to_delta(ey * scale);
-}
+/// What the sample history says about a rise that has reached the threshold.
+enum class Reversal {
+  NO,      ///< a push: it may click
+  YES,     ///< a change of direction or an overshoot: ordinary movement
+  NOT_YET, ///< a repeat that has not yet passed the overshoot before it
+};
 
-// True if the rise being measured is a reversal: see REVERSAL_HISTORY for the
-// conditions. The look-back starts at the beginning of the rise, not now, so
-// the veto cannot lapse while the rise is still inside the trailing window.
-inline bool is_reversal(const MouseState &s, float x, float y, float mag,
-                        std::chrono::milliseconds hold) {
-  const MouseState::MagnitudeSample &start = s.recent.front();
+// Checks the rise that started at `start_at` from `start_mag` against the
+// history: see REVERSAL_HISTORY for the conditions. The look-back starts at
+// the beginning of the rise, not now, so the veto cannot lapse while the rise
+// is still being followed. Samples newer than `excuse_after` (the release, for
+// a repeat, see REPEAT_NUDGE_WINDOW; time_point::max() otherwise) give NOT_YET
+// instead of YES, and nothing once the stick is farther out than they were.
+inline Reversal check_reversal(const MouseState &s, float x, float y, float mag,
+                               Clock::time_point start_at, float start_mag,
+                               std::chrono::milliseconds hold, Clock::time_point excuse_after) {
+  Reversal result = Reversal::NO;
   for (std::size_t i = 0; i < s.history_count; ++i) {
     const auto &p = s.history[(s.history_head + REVERSAL_HISTORY - 1 - i) % REVERSAL_HISTORY];
-    if (p.at < start.at - hold) {
+    if (p.at < start_at - hold) {
       break; // older samples are older still
     }
-    if (p.at <= start.at && p.magnitude >= start.magnitude + REVERSAL_OUT_MAGNITUDE &&
+    if (p.at <= start_at && p.magnitude >= start_mag + REVERSAL_OUT_MAGNITUDE &&
         p.x * x + p.y * y < REVERSAL_MIN_ANGLE_COS * p.magnitude * mag) {
-      return true;
+      if (p.at <= excuse_after) {
+        return Reversal::YES;
+      }
+      if (p.magnitude >= mag) {
+        result = Reversal::NOT_YET;
+      }
     }
   }
-  return false;
+  return result;
 }
 
 // Shared by both engines: feed the PRE-drift sample to the compensator,
@@ -729,71 +827,265 @@ inline StepOutput recalibration_output() {
   return out;
 }
 
+inline std::int8_t clamp_delta(std::int32_t v) {
+  return static_cast<std::int8_t>(v > 127 ? 127 : (v < -127 ? -127 : v));
+}
+
+// Drops any gesture in progress (a held nudge, withheld movement) and restarts
+// the rise measurement from this sample, so the next poll cannot see a rise
+// against a reading from before a sweep, a fault or an output hold.
+inline void reset_gesture(MouseState &s, float x, float y, Clock::time_point now) {
+  s.nudge = NudgeDirection::NONE;
+  s.phase = NudgePhase::IDLE;
+  s.scroll_poll_count = 0;
+  s.pending_reached = false;
+  s.settle_rise = false;
+  s.pending_dx = 0;
+  s.pending_dy = 0;
+  s.owed_dx = 0;
+  s.owed_dy = 0;
+  s.released_nudge = NudgeDirection::NONE;
+  s.refused_rise = false;
+  s.last_mag = std::hypot(x, y);
+  s.last_time = now;
+  s.initialised = true;
+}
+
+// The cursor movement of a held left click, see DRAG_DEADZONE and
+// DRAG_PUSH_DELAY. Called on every poll of the hold.
+inline void drag_step(MouseState &s, const StepInput &in, float cur_mag, MouseReport &mouse) {
+  const float jx = in.stick.x;
+  const float jy = in.stick.y;
+  const auto restart_push = [&s, &in] {
+    s.push_since = in.now;
+    s.push_frac_x = 0.0f;
+    s.push_frac_y = 0.0f;
+  };
+  if (in.now - s.nudge_start < clamped_nudge_time(in.settings)) {
+    // Still the click itself: the anchor follows the stick.
+    s.anchor_x = jx;
+    s.anchor_y = jy;
+    restart_push();
+    return;
+  }
+  const float anchor_mag = std::hypot(s.anchor_x, s.anchor_y);
+  const float ex = jx - s.anchor_x;
+  const float ey = jy - s.anchor_y;
+  const float offset = std::hypot(ex, ey);
+  if (offset > DRAG_DEADZONE) {
+    restart_push();
+    // Easing back from the push (short of the anchor's magnitude) does not
+    // drag; the exit threshold releases the button.
+    if (cur_mag >= anchor_mag - DRAG_DEADZONE) {
+      const float scale = (offset - DRAG_DEADZONE) / offset * SENSITIVITY;
+      mouse.dx = to_delta(ex * scale);
+      mouse.dy = to_delta(ey * scale);
+    }
+    return;
+  }
+  // Held at an anchor at the end of travel: after the delay, move in the
+  // direction of the push.
+  if (anchor_mag >= DRAG_PUSH_MIN_ANCHOR && in.now - s.push_since >= DRAG_PUSH_DELAY) {
+    s.push_frac_x += DRAG_PUSH_SPEED * s.anchor_x / anchor_mag;
+    s.push_frac_y += DRAG_PUSH_SPEED * s.anchor_y / anchor_mag;
+    mouse.dx = to_delta(s.push_frac_x);
+    mouse.dy = to_delta(s.push_frac_y);
+    s.push_frac_x -= static_cast<float>(mouse.dx);
+    s.push_frac_y -= static_cast<float>(mouse.dy);
+  }
+}
+
+// The current gesture is not a nudge: what it withheld is ordinary movement
+// after all, and joins the movement still to be sent.
+inline void release_withheld(MouseState &s) {
+  s.owed_dx += s.pending_dx;
+  s.owed_dy += s.pending_dy;
+  s.pending_dx = 0;
+  s.pending_dy = 0;
+}
+
+// Advances the nudge gesture by one poll. `at_rest` is true when the stick
+// would not move the cursor at all on this poll.
+inline void nudge_update(MouseState &s, const StepInput &in, float cur_mag, bool at_rest) {
+  using FloatMs = std::chrono::duration<float, std::milli>;
+  const auto &settings = in.settings;
+  const auto nudge_time = clamped_nudge_time(settings);
+  const float nudge_time_ms = FloatMs(nudge_time).count();
+  const float threshold = settings.nudge_distance_threshold;
+  // Magnitude per millisecond: slower than this is ordinary movement.
+  const float pace = NUDGE_PACE_FRACTION * threshold / nudge_time_ms;
+
+  if (s.phase == NudgePhase::HELD) {
+    // Not checked before the nudge time has passed: the stick is usually still
+    // rising when the nudge starts, and a click must not be shorter than this.
+    if (in.now - s.nudge_start >= nudge_time && cur_mag <= settings.nudge_exit_threshold) {
+      s.released_nudge = s.nudge;
+      s.released_at = in.now;
+      s.nudge = NudgeDirection::NONE;
+      s.phase = at_rest ? NudgePhase::IDLE : NudgePhase::SETTLING;
+      s.settle_min = cur_mag;
+      s.settle_rise = false;
+    }
+    return;
+  }
+
+  // Whether this poll rose at nudge pace or faster since the previous one.
+  const float step = cur_mag - s.last_mag;
+  const float dt_ms = FloatMs(in.now - s.last_time).count();
+  const bool fast_step = step > 0.0f && dt_ms > 0.0f && step >= pace * dt_ms;
+
+  if (s.phase == NudgePhase::SETTLING) {
+    s.settle_min = std::min(s.settle_min, cur_mag);
+    // Follow a fast rise while settling, by the rules PENDING uses, without
+    // acting on it yet. A second nudge that takes several polls to cross the
+    // breakout is then measured from where it started, not from the poll
+    // before the breakout, which would hide the first part of its rise.
+    if (s.settle_rise) {
+      const float followed_ms = FloatMs(in.now - s.pending_start).count();
+      if (!(followed_ms < nudge_time_ms && cur_mag - s.pending_base >= pace * followed_ms)) {
+        s.settle_rise = false;
+      }
+    }
+    if (!s.settle_rise && fast_step) {
+      s.settle_rise = true;
+      s.pending_base = s.last_mag;
+      s.pending_start = s.last_time;
+    }
+    if (!at_rest && cur_mag - s.settle_min < NUDGE_SETTLE_BREAKOUT) {
+      return;
+    }
+    // At rest, or pushed out again. A rise that was being followed carries on
+    // as PENDING from its own start, so a second quick nudge never moves the
+    // cursor first; otherwise this poll is handled as IDLE.
+    s.phase = (!at_rest && s.settle_rise) ? NudgePhase::PENDING : NudgePhase::IDLE;
+    s.settle_rise = false;
+    s.pending_reached = false;
+  }
+
+  if (!fast_step) {
+    s.refused_rise = false;
+  }
+
+  if (s.phase == NudgePhase::IDLE) {
+    // A rise refused as a reversal starts no new gesture while it lasts: its
+    // later part would be measured from a start the history no longer covers.
+    if (!fast_step || s.refused_rise) {
+      return;
+    }
+    s.phase = NudgePhase::PENDING;
+    s.pending_base = s.last_mag;
+    s.pending_start = s.last_time;
+    s.pending_reached = false;
+  }
+
+  // PENDING.
+  const float rise = cur_mag - s.pending_base;
+  const float elapsed_ms = FloatMs(in.now - s.pending_start).count();
+  // The whole rise so far fits between the previous poll and this one. The
+  // loop cannot see anything shorter than one poll interval, and a real
+  // interval is a little longer than its nominal 10 ms, so a nudge time at or
+  // below it (10 ms is the console's smallest step) must not reject a jump
+  // that crossed the threshold in a single interval. The pace check that
+  // started the gesture still applies, so a long gap between polls does not
+  // turn a slow push into a nudge.
+  const bool one_interval = s.pending_start == s.last_time;
+  const NudgeDirection direction = classify_nudge(in.stick.x, in.stick.y);
+  // A push, a change of direction or overshoot (see REVERSAL_HISTORY), or a
+  // repeat of the nudge just released that has yet to pass its overshoot (see
+  // REPEAT_NUDGE_WINDOW).
+  const bool repeat =
+      direction == s.released_nudge && s.pending_start - s.released_at <= REPEAT_NUDGE_WINDOW;
+  const Reversal reversal =
+      rise >= threshold
+          ? check_reversal(s, in.stick.x, in.stick.y, cur_mag, s.pending_start, s.pending_base,
+                           nudge_time, repeat ? s.released_at : Clock::time_point::max())
+          : Reversal::NO;
+  if (reversal == Reversal::YES) {
+    // Ordinary movement (below), and so is the rest of this rise.
+    s.refused_rise = true;
+  } else if (rise >= threshold && reversal == Reversal::NO) {
+    if (s.pending_reached) {
+      s.nudge = direction;
+      s.phase = NudgePhase::HELD;
+      s.scroll_poll_count = 0;
+      s.nudge_start = in.now;
+      s.pending_reached = false;
+      // What this gesture withheld was the nudge itself: it is never sent.
+      // Movement owed from before it is not touched.
+      s.pending_dx = 0;
+      s.pending_dy = 0;
+      return;
+    }
+    if (elapsed_ms <= nudge_time_ms || one_interval) {
+      s.pending_reached = true;
+      return;
+    }
+  } else {
+    s.pending_reached = false;
+    if (elapsed_ms < nudge_time_ms && rise >= pace * elapsed_ms) {
+      return; // still rising fast enough to become a nudge
+    }
+  }
+  // Too slow, too late, or it stopped short: ordinary movement after all. The
+  // withheld movement joins owed_dx/owed_dy and goes out from this poll on.
+  s.phase = NudgePhase::IDLE;
+  s.pending_reached = false;
+  release_withheld(s);
+}
+
 } // namespace detail
 
 inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
+  const float jx = in.stick.x;
+  const float jy = in.stick.y;
   if (in.recalibration_requested) {
     // Deliberate behaviour change: a neutral report goes out before every
     // recalibration, so a nudge-held button is released instead of staying
     // down for the whole sweep.
-    s.nudge = NudgeDirection::NONE;
-    s.scroll_poll_count = 0;
+    detail::reset_gesture(s, jx, jy, in.now);
     return detail::recalibration_output();
   }
 
-  const float jx = in.stick.x;
-  const float jy = in.stick.y;
   if (!s.initialised) {
-    detail::restart_nudge_history(s, jx, jy, in.now);
+    detail::reset_gesture(s, jx, jy, in.now);
   }
+
   const float cur_mag = std::hypot(jx, jy);
+  const std::int8_t stick_dx = detail::to_delta(jx * SENSITIVITY);
+  const std::int8_t stick_dy = detail::to_delta(jy * SENSITIVITY);
 
-  // Nudge tuning is read live every poll, so a console edit
+  // Nudge tuning is read live on every poll, so a console edit
   // (SET_NUDGE_SETTINGS) takes effect at once without needing a restart.
-  const auto &nudge_settings = in.settings;
-
-  // With nudge clicks switched off (SET_NUDGE_ENABLED), a held nudge is
-  // released on this very tick, so a held button or scroll never outlives the
-  // switch. The trailing window follows the stick every tick while off, so
-  // switching back on measures only movement made after the switch: a push
-  // made while off can never turn into a click.
-  if (!nudge_settings.nudge_enabled) {
-    if (s.nudge != NudgeDirection::NONE) {
-      s.nudge = NudgeDirection::NONE;
-      s.scroll_poll_count = 0;
+  if (in.settings.nudge_enabled) {
+    // A failed read repeats the previous sample (see StickSample::read_ok), so
+    // it says nothing new about the gesture: it must not start a nudge, nor be
+    // the second poll that confirms one. The sensor monitor deals with it.
+    if (in.stick.read_ok) {
+      detail::nudge_update(s, in, cur_mag, stick_dx == 0 && stick_dy == 0);
+      s.last_mag = cur_mag;
+      s.last_time = in.now;
     }
-    detail::restart_nudge_history(s, jx, jy, in.now);
-  }
-
-  // --- Nudge detection: the rise over the trailing window, every poll ---
-  while (!s.recent.empty() && s.recent.back().magnitude >= cur_mag) {
-    s.recent.pop_back();
-  }
-  s.recent.push_back({in.now, cur_mag});
-  while (in.now - s.recent.front().at > nudge_settings.nudge_hold_time) {
-    s.recent.pop_front();
-  }
-  const float rise = cur_mag - s.recent.front().magnitude;
-  const bool settled = in.now - s.nudge_since >= nudge_settings.nudge_hold_time;
-
-  if (s.nudge == NudgeDirection::NONE) {
-    // Never on a failed read: the sensor fault monitor needs a few polls to
-    // trip (D21), and a stale or bad sample must not click meanwhile.
-    if (nudge_settings.nudge_enabled && in.stick.read_ok &&
-        rise >= nudge_settings.nudge_distance_threshold &&
-        !detail::is_reversal(s, jx, jy, cur_mag, nudge_settings.nudge_hold_time)) {
-      s.nudge = classify_nudge(jx, jy);
-      s.scroll_poll_count = 0;
-      s.nudge_since = in.now;
-      s.anchor_x = jx;
-      s.anchor_y = jy;
-    }
-  } else if (settled && cur_mag <= nudge_settings.nudge_exit_threshold) {
-    // Released: the next nudge has to rise from here.
+  } else {
+    // With nudge clicks switched off (SET_NUDGE_ENABLED), a held nudge is
+    // released on this very tick, so a held button or scroll never outlives
+    // the switch, and the cursor follows the stick again at once (movement a
+    // PENDING gesture was withholding is sent, not dropped). The rise
+    // baseline follows the stick every tick while off, so switching back on
+    // measures only movement made after the switch: a push made while off can
+    // never turn into a click.
     s.nudge = NudgeDirection::NONE;
-    detail::restart_nudge_history(s, jx, jy, in.now);
+    s.phase = NudgePhase::IDLE;
+    s.scroll_poll_count = 0;
+    s.pending_reached = false;
+    s.settle_rise = false;
+    s.released_nudge = NudgeDirection::NONE;
+    s.refused_rise = false;
+    detail::release_withheld(s);
+    s.last_mag = cur_mag;
+    s.last_time = in.now;
   }
 
+  // After the detector has seen this poll, so a sample never vetoes itself.
   if (in.stick.read_ok) {
     s.history[s.history_head] = {in.now, jx, jy, cur_mag};
     s.history_head = (s.history_head + 1) % REVERSAL_HISTORY;
@@ -804,38 +1096,37 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
   StepOutput out;
   out.send_report = true;
   MouseReport &mouse = out.mouse;
-  mouse.buttons = static_cast<std::uint8_t>((s.nudge == NudgeDirection::FORWARD ? 0x01 : 0) |
-                                            (s.nudge == NudgeDirection::RIGHT ? 0x02 : 0));
 
-  switch (s.nudge) {
-  case NudgeDirection::NONE:
-    mouse.dx = detail::to_delta(jx * SENSITIVITY);
-    mouse.dy = detail::to_delta(jy * SENSITIVITY);
+  switch (s.phase) {
+  case NudgePhase::IDLE: {
+    // The stick's movement, plus whatever a gesture that was not a nudge
+    // withheld (as much as one report holds; the rest follows).
+    const std::int32_t want_dx = s.owed_dx + stick_dx;
+    const std::int32_t want_dy = s.owed_dy + stick_dy;
+    mouse.dx = detail::clamp_delta(want_dx);
+    mouse.dy = detail::clamp_delta(want_dy);
+    s.owed_dx = want_dx - mouse.dx;
+    s.owed_dy = want_dy - mouse.dy;
     break;
-  case NudgeDirection::LEFT:
-    s.scroll_poll_count++;
-    if (s.scroll_poll_count % SCROLL_POLL_DIVIDER == 0)
-      mouse.wheel = SCROLL_STEP;
+  }
+  case NudgePhase::PENDING:
+    s.pending_dx += stick_dx;
+    s.pending_dy += stick_dy;
     break;
-  case NudgeDirection::BACK:
-    s.scroll_poll_count++;
-    if (s.scroll_poll_count % SCROLL_POLL_DIVIDER == 0)
-      mouse.wheel = -SCROLL_STEP;
-    break;
-  case NudgeDirection::FORWARD:
-    // Left click held: drag relative to the anchor once settled (see DRAG_DEADZONE).
-    // Easing back from the push (short of the anchor's magnitude) does not
-    // drag; the exit threshold releases the button.
-    if (settled) {
-      if (cur_mag >= std::hypot(s.anchor_x, s.anchor_y) - DRAG_DEADZONE) {
-        detail::drag_delta(jx - s.anchor_x, jy - s.anchor_y, mouse);
+  case NudgePhase::HELD:
+    mouse.buttons = static_cast<std::uint8_t>((s.nudge == NudgeDirection::FORWARD ? 0x01 : 0) |
+                                              (s.nudge == NudgeDirection::RIGHT ? 0x02 : 0));
+    if (s.nudge == NudgeDirection::LEFT || s.nudge == NudgeDirection::BACK) {
+      s.scroll_poll_count++;
+      if (s.scroll_poll_count % SCROLL_POLL_DIVIDER == 0) {
+        mouse.wheel = s.nudge == NudgeDirection::LEFT ? SCROLL_STEP : -SCROLL_STEP;
       }
-    } else {
-      s.anchor_x = jx;
-      s.anchor_y = jy;
+    }
+    if (s.nudge == NudgeDirection::FORWARD) {
+      detail::drag_step(s, in, cur_mag, mouse);
     }
     break;
-  case NudgeDirection::RIGHT:
+  case NudgePhase::SETTLING:
     break;
   }
 
@@ -877,9 +1168,7 @@ inline void on_recalibration_done(CommonState &common, MouseState *mouse,
   }
   common.drift.reset();
   if (mouse) {
-    mouse->nudge = NudgeDirection::NONE;
-    mouse->scroll_poll_count = 0;
-    detail::restart_nudge_history(*mouse, post_sweep.x, post_sweep.y, now);
+    detail::reset_gesture(*mouse, post_sweep.x, post_sweep.y, now);
   }
 }
 
@@ -1011,9 +1300,7 @@ inline void mouse_tick(MouseState &s, const StepInput &in, Ports &ports) {
     // pending recalibration waits (the caller only consumes it when not
     // holding).
     detail::sensor_fault_update(s.common, in, ports);
-    s.nudge = NudgeDirection::NONE;
-    s.scroll_poll_count = 0;
-    detail::restart_nudge_history(s, in.stick.x, in.stick.y, in.now);
+    detail::reset_gesture(s, in.stick.x, in.stick.y, in.now);
     ports.send_mouse(MouseReport{});
     return;
   }
@@ -1021,9 +1308,11 @@ inline void mouse_tick(MouseState &s, const StepInput &in, Ports &ports) {
   // report, no nudge detection, no drift correction. A pending recalibration
   // still runs (it reads the sensor itself and reports its own failure).
   const auto fault = detail::sensor_fault_update(s.common, in, ports);
-  if (fault.tripped) {
-    s.nudge = NudgeDirection::NONE;
-    s.scroll_poll_count = 0;
+  if (fault.tripped || fault.recovered) {
+    // Tripped: a held nudge is released and withheld movement dropped.
+    // Recovered: same reset as after a recalibration, so the next poll does
+    // not see a rise against a reading from before the fault.
+    detail::reset_gesture(s, in.stick.x, in.stick.y, in.now);
   }
   if (fault.faulted) {
     detail::end_nudge_calibration(s, ports, detail::NudgeCalStatus::FAILED,
@@ -1034,11 +1323,6 @@ inline void mouse_tick(MouseState &s, const StepInput &in, Ports &ports) {
     detail::end_nudge_calibration(s, ports, detail::NudgeCalStatus::CANCELLED,
                                   "A full calibration started, so nudge calibration stopped. "
                                   "Nothing was changed.");
-  }
-  if (fault.recovered) {
-    // Same reset as after a recalibration: the next window must not see a
-    // delta against a reading from before the fault.
-    detail::restart_nudge_history(s, in.stick.x, in.stick.y, in.now);
   }
   if (fault.faulted && !in.recalibration_requested) {
     ports.send_mouse(MouseReport{});
@@ -1052,9 +1336,7 @@ inline void mouse_tick(MouseState &s, const StepInput &in, Ports &ports) {
     if (auto report = s.nudge_calibration.feed(in.stick.x, in.stick.y, in.now)) {
       ports.nudge_calibration_report(*report);
     }
-    s.nudge = NudgeDirection::NONE;
-    s.scroll_poll_count = 0;
-    detail::restart_nudge_history(s, in.stick.x, in.stick.y, in.now);
+    detail::reset_gesture(s, in.stick.x, in.stick.y, in.now);
     if (!s.nudge_calibration.running()) {
       s.common.drift.reset();
     }

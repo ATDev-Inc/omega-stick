@@ -52,9 +52,16 @@ what each part of the number means and how a release is cut.
   pushed: after a moment, steering sideways or further out moves the cursor
   with the button still down, so you can highlight text or drag things.
   Easing the stick back stops the cursor before the button lets go, so
-  returning to center does not drag. A quick push and release is still a
-  plain click that does not move the cursor.
-  ([#131](https://github.com/ATDev-Inc/omega-stick/pull/131))
+  returning to center does not drag. When the push is already at the end of
+  the stick's travel there is no further out to go, so holding it still there
+  for about half a second starts the cursor moving slowly in the direction of
+  the push, which lets you drag upward; steering away or easing back stops it.
+  A quick push and release is still a plain click that does not move the
+  cursor, and so is a click held short of the end of travel, however long. A
+  click held still at the very end of travel for longer than that half second
+  does move the cursor.
+  ([#131](https://github.com/ATDev-Inc/omega-stick/pull/131),
+  [#132](https://github.com/ATDev-Inc/omega-stick/pull/132))
 - **Keep your own copy of the console.** The console has a new "Save a copy of
   this page" button that downloads it as `omega_stick_console.html`, a single
   file that opens from your computer with no internet and connects to the
@@ -66,20 +73,15 @@ what each part of the number means and how a release is cut.
 
 ### Changed
 
-- **Nudges are caught however they line up with the stick's timing.** A
-  nudge used to be measured in fixed blocks of time, and a push that happened
-  to fall across two blocks counted as two half-pushes, so the enter
-  threshold had to sit well below a real push. Nudges are now measured over
-  the most recent stretch of time on every reading, so the whole push counts:
-  clicks register more reliably and a little sooner, and nudge calibration can
-  set the enter threshold close to your own push (about 0.75 for a full one)
-  so ordinary cursor movement is less likely to click. Hand-tuned values keep
-  their meaning, but now respond to every push of that size. Stopping a move
-  and nudging in a different direction right away (within the nudge time,
-  for a turn of more than about 60 degrees, so a 90 degree turn counts), a
-  quick change of direction, and the spring-back after a nudge no longer
-  count as a nudge and do not click.
-  ([#131](https://github.com/ATDev-Inc/omega-stick/pull/131))
+- **A quick change of direction no longer clicks.** Stopping a move and
+  nudging in a different direction right away (within the nudge time, for a
+  turn of more than about 60 degrees, so a 90 degree turn counts), a quick
+  change of direction, and the spring-back after a nudge no longer count as a
+  nudge and do not click. Repeating the nudge you just made is the exception
+  (for half a second after it lets go), so a double-click still works when the
+  stick springs past center between the two clicks.
+  ([#131](https://github.com/ATDev-Inc/omega-stick/pull/131),
+  [#132](https://github.com/ATDev-Inc/omega-stick/pull/132))
 - **The joystick cap now screws on.** The cap could shift and fall off the
   joystick while in use. The joystick and topper models now have a screw
   thread; print both new parts together to get it. The holders and sockets
@@ -95,6 +97,20 @@ what each part of the number means and how a release is cut.
   stick now points Chrome straight at
   https://atdev-inc.github.io/omega-stick/console/.
   [#119](https://github.com/ATDev-Inc/omega-stick/pull/119).
+- **The cursor no longer moves while you nudge.** With nudge clicks on, the
+  cursor used to travel during the push itself, again when a nudge that
+  stayed below the exit threshold was dropped after one time window, and
+  again while the stick came back to center. A nudge is now recognized on any
+  10 ms poll instead of once per time window, the cursor is held still from
+  the start of a fast push, and it stays still after the click until the stick
+  is back at rest (or you push it out again by 0.2 of its travel). A nudge
+  that never goes past the exit threshold is one click as long as the nudge
+  time. The price is that a fast push which is not a nudge starts moving the
+  cursor a little late, by at most the nudge time; the cursor then catches
+  up, so no movement is lost. Slow pushes are unaffected, and so is
+  everything while nudge clicks are off (the default). The three nudge
+  settings keep their saved values.
+  ([#124](https://github.com/ATDev-Inc/omega-stick/pull/124))
 - **The sensor now averages the 32 samples it was asked for.** The TMAG5273
   driver wrote the averaging setting to the wrong bits of its configuration
   register, so the chip ran 16x averaging with a temperature-compensation mode
