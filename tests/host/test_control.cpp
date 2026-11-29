@@ -38,8 +38,8 @@ oc::StepInput input(float x, float y, int ms, bool recal = false, float raw_x = 
   in.stick = {x, y, raw_x, raw_y};
   in.now = at(ms);
   in.recalibration_requested = recal;
-  // DeviceSettings defaults (100 ms hold, 0.5 enter, 0.8 exit), but with nudge
-  // clicks on: they are off by default and these tests exercise them.
+  // DeviceSettings defaults (100 ms nudge time, 0.5 enter, 0.8 exit), but with
+  // nudge clicks on: they are off by default and these tests exercise them.
   in.settings.nudge_enabled = true;
   return in;
 }
@@ -65,8 +65,11 @@ std::int8_t expected_delta(float axis) {
   return static_cast<std::int8_t>(v);
 }
 
-// Drives the state into a held nudge at t = 100 ms with the stick at (x, y).
+// Drives the state into a held nudge at t = 100 ms with the stick at (x, y):
+// the push is seen at 90 ms and confirmed at 100 ms (a nudge needs two polls).
+// Returns the report of the poll that started the nudge.
 oc::StepOutput enter_nudge(oc::MouseState &s, float x, float y) {
+  oc::mouse_step(s, input(x, y, 90));
   return oc::mouse_step(s, input(x, y, 100));
 }
 
@@ -137,6 +140,51 @@ struct FakePorts : oc::Ports {
   }
 };
 
+// enter_nudge() through mouse_tick, for the tests that check what was sent.
+void enter_nudge_tick(oc::MouseState &s, FakePorts &ports, float x, float y) {
+  oc::mouse_tick(s, input(x, y, 90), ports);
+  oc::mouse_tick(s, input(x, y, 100), ports);
+}
+
+// Polls a mouse state every 10 ms, as the firmware does, starting from rest at
+// t = 0, and totals what it sends.
+struct Poller {
+  oc::MouseState s = fresh_mouse();
+  Cal::DeviceSettings settings = input(0.0f, 0.0f, 0).settings;
+  int ms{0};
+  int sum_dx{0}, sum_dy{0};
+  int moved_polls{0};  // polls whose report moved the cursor
+  int button_polls{0}; // polls whose report had a button down
+  int wheel_polls{0};
+  oc::StepOutput last;
+
+  oc::StepOutput poll(float x, float y) {
+    ms += 10;
+    oc::StepInput in = input(x, y, ms);
+    in.settings = settings;
+    last = oc::mouse_step(s, in);
+    sum_dx += last.mouse.dx;
+    sum_dy += last.mouse.dy;
+    moved_polls += (last.mouse.dx != 0 || last.mouse.dy != 0) ? 1 : 0;
+    button_polls += last.mouse.buttons != 0 ? 1 : 0;
+    wheel_polls += last.mouse.wheel != 0 ? 1 : 0;
+    return last;
+  }
+  void hold(float x, float y, int polls) {
+    for (int i = 0; i < polls; ++i) {
+      poll(x, y);
+    }
+  }
+  // A quick push to the right over three polls: 0.3, 0.6, then `peak` (0.6 or
+  // more). The second poll is the first over the enter threshold, so the
+  // nudge starts on the third.
+  void flick_right(float peak) {
+    poll(0.3f, 0.0f);
+    poll(0.6f, 0.0f);
+    poll(peak, 0.0f);
+  }
+};
+
 const std::vector<std::string> RECAL_SEQUENCE_MOUSE = {"send_mouse", "run_sweep", "read_stick",
                                                        "send_mouse"};
 const std::vector<std::string> RECAL_SEQUENCE_XAC = {"send_xac", "run_sweep", "read_stick",
@@ -160,21 +208,12 @@ TEST(control_classify_nudge_axis_tie_goes_to_x) {
   CHECK(oc::classify_nudge(-0.5f, -0.5f) == NudgeDirection::LEFT);
 }
 
-// ---- nudge window -----------------------------------------------------------
+// ---- nudge detection -------------------------------------------------------
 
-// The detector measures the rise over a trailing nudge_hold_time window on
-// every poll, so a push is caught however it lines up with the polls, and a
-// rise spread over longer than the window (moving the cursor) is not.
-TEST(control_nudge_enters_on_the_poll_the_rise_reaches_the_threshold) {
+// A rise spread over longer than the nudge time is cursor movement.
+TEST(control_nudge_ignores_a_rise_spread_over_longer_than_the_nudge_time) {
   oc::MouseState s = fresh_mouse();
-  const auto out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f, 30));
-  CHECK(s.nudge == NudgeDirection::FORWARD);
-  CHECK_EQ(out.mouse.buttons, 0x01);
-}
-
-TEST(control_nudge_ignores_a_rise_spread_over_longer_than_the_window) {
-  oc::MouseState s = fresh_mouse();
-  // 0.9 over 400 ms: at most about 0.23 in any 100 ms window, under 0.5.
+  // 0.9 over 400 ms: at most about 0.23 in any 100 ms, under 0.5.
   for (int t = 10; t <= 400; t += 10) {
     oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f * static_cast<float>(t) / 400.0f, t));
     CHECK(s.nudge == NudgeDirection::NONE);
@@ -182,8 +221,8 @@ TEST(control_nudge_ignores_a_rise_spread_over_longer_than_the_window) {
 }
 
 TEST(control_nudge_push_that_straddles_polls_still_enters_with_a_high_threshold) {
-  // 0 to 0.9 over 60 ms, starting at t = 70: block windows at 100 ms would have
-  // seen two halves of it. The trailing window sees all of it.
+  // 0 to 0.9 over 60 ms, starting at t = 70: the rise is followed from where it
+  // began, so it counts in full however it lines up with the polls.
   oc::MouseState s;
   oc::StepInput in = input(0.0f, 0.0f, 0);
   in.settings.nudge_distance_threshold = 0.75f;
@@ -197,38 +236,431 @@ TEST(control_nudge_push_that_straddles_polls_still_enters_with_a_high_threshold)
   CHECK(s.nudge == NudgeDirection::FORWARD);
 }
 
-TEST(control_nudge_enters_once_the_window_elapsed_and_delta_is_over_threshold) {
+TEST(control_nudge_needs_two_polls_over_the_threshold) {
   oc::MouseState s = fresh_mouse();
-  const auto out = enter_nudge(s, 0.0f, FORWARD_Y * 0.9f);
+  // First sight of the push: a gesture is pending, nothing is sent yet.
+  auto out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f, 90));
+  CHECK(s.phase == oc::NudgePhase::PENDING);
+  CHECK(s.nudge == NudgeDirection::NONE);
+  CHECK_EQ(out.mouse.buttons, 0);
+  CHECK_EQ(out.mouse.dy, 0);
+  // Still there on the next poll: the nudge starts.
+  out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f, 100));
+  CHECK(s.phase == oc::NudgePhase::HELD);
   CHECK(s.nudge == NudgeDirection::FORWARD);
   CHECK_EQ(out.mouse.buttons, 0x01);
 }
 
-TEST(control_nudge_ignores_a_sub_threshold_delta) {
-  oc::MouseState s = fresh_mouse();
-  const auto out = enter_nudge(s, 0.0f, FORWARD_Y * 0.3f); // delta 0.3 < 0.5
-  CHECK(s.nudge == NudgeDirection::NONE);
-  CHECK_EQ(out.mouse.buttons, 0);
-  // Still plain cursor motion.
-  CHECK_EQ(out.mouse.dy, expected_delta(FORWARD_Y * 0.3f));
+TEST(control_one_bad_sample_cannot_click_and_its_movement_is_not_lost) {
+  Poller p;
+  p.hold(0.0f, 0.0f, 3);
+  p.poll(0.9f, 0.0f); // a single wild reading
+  CHECK_EQ(p.last.mouse.dx, 0);
+  p.hold(0.0f, 0.0f, 20);
+  CHECK(p.s.nudge == NudgeDirection::NONE);
+  CHECK_EQ(p.button_polls, 0);
+  // It moved the cursor exactly as it would have with no gesture detection.
+  CHECK_EQ(p.sum_dx, expected_delta(0.9f));
 }
 
-TEST(control_nudge_exits_only_below_the_exit_threshold_after_the_minimum_hold) {
+TEST(control_a_failed_read_can_neither_start_nor_confirm_a_nudge) {
+  // A failed read repeats the previous sample. One wild reading followed by
+  // failed reads must not click, however long they go on (the sensor monitor,
+  // not exercised by mouse_step, is what ends that).
   oc::MouseState s = fresh_mouse();
-  enter_nudge(s, 0.0f, FORWARD_Y * 0.9f);
+  oc::mouse_step(s, input(0.9f, 0.0f, 10));
+  CHECK(s.phase == oc::NudgePhase::PENDING);
+  for (int ms = 20; ms <= 60; ms += 10) {
+    const auto out = oc::mouse_step(s, failed_read(0.9f, 0.0f, ms));
+    CHECK(s.nudge == NudgeDirection::NONE);
+    CHECK_EQ(out.mouse.buttons, 0);
+  }
+  // Nor can a stale sample that differs from the last good one start one.
+  oc::MouseState t = fresh_mouse();
+  for (int ms = 10; ms <= 60; ms += 10) {
+    oc::mouse_step(t, failed_read(0.9f, 0.0f, ms));
+    CHECK(t.phase == oc::NudgePhase::IDLE);
+    CHECK(t.nudge == NudgeDirection::NONE);
+  }
+}
+
+TEST(control_nudge_is_recognised_on_any_poll_not_only_every_nudge_time) {
+  // The same flick started at ten different offsets inside one 100 ms nudge
+  // time always starts the nudge on its third poll.
+  for (int offset = 0; offset < 10; ++offset) {
+    Poller p;
+    p.hold(0.0f, 0.0f, 3 + offset);
+    p.flick_right(0.9f);
+    CHECK(p.s.nudge == NudgeDirection::RIGHT);
+    CHECK_EQ(p.last.mouse.buttons, 0x02);
+    CHECK_EQ(p.button_polls, 1);
+    CHECK_EQ(p.moved_polls, 0);
+  }
+}
+
+TEST(control_nudge_ignores_a_sub_threshold_rise) {
+  Poller p;
+  p.poll(0.0f, FORWARD_Y * 0.3f); // rise 0.3 < 0.5
+  p.hold(0.0f, FORWARD_Y * 0.3f, 20);
+  CHECK(p.s.nudge == NudgeDirection::NONE);
+  CHECK_EQ(p.button_polls, 0);
+  // Plain cursor motion, and none of it lost.
+  CHECK_EQ(p.last.mouse.dy, expected_delta(FORWARD_Y * 0.3f));
+  CHECK_EQ(p.sum_dy, 21 * expected_delta(FORWARD_Y * 0.3f));
+}
+
+TEST(control_a_slow_push_moves_the_cursor_at_once_and_never_clicks) {
+  // 0.02 per poll: half the pace of the slowest nudge is 0.025 per poll.
+  Poller p;
+  for (int k = 1; k <= 45; ++k) {
+    const float x = 0.02f * static_cast<float>(k);
+    p.poll(x, 0.0f);
+    CHECK(p.s.phase == oc::NudgePhase::IDLE);
+    CHECK_EQ(p.last.mouse.dx, expected_delta(x));
+  }
+  CHECK_EQ(p.button_polls, 0);
+}
+
+TEST(control_a_rise_that_takes_longer_than_the_nudge_time_is_not_a_nudge) {
+  // 0.03 per poll is fast enough to be watched, but takes 170 ms to cover the
+  // 0.5 enter threshold, longer than the 100 ms nudge time.
+  Poller p;
+  int expected_sum = 0;
+  for (int k = 1; k <= 20; ++k) {
+    const float x = 0.03f * static_cast<float>(k);
+    p.poll(x, 0.0f);
+    expected_sum += expected_delta(x);
+  }
+  for (int k = 0; k < 20; ++k) {
+    p.poll(0.6f, 0.0f);
+    expected_sum += expected_delta(0.6f);
+  }
+  CHECK(p.s.nudge == NudgeDirection::NONE);
+  CHECK_EQ(p.button_polls, 0);
+  CHECK_EQ(p.sum_dx, expected_sum);
+}
+
+TEST(control_a_fast_push_that_stops_short_starts_late_but_loses_no_movement) {
+  Poller p;
+  int expected_sum = expected_delta(0.2f) + expected_delta(0.4f);
+  p.poll(0.2f, 0.0f);
+  p.poll(0.4f, 0.0f);
+  CHECK(p.s.phase == oc::NudgePhase::PENDING);
+  CHECK_EQ(p.moved_polls, 0);
+  int first_moved_ms = 0;
+  for (int k = 0; k < 20; ++k) {
+    p.poll(0.4f, 0.0f);
+    expected_sum += expected_delta(0.4f);
+    if (first_moved_ms == 0 && p.moved_polls > 0) {
+      first_moved_ms = p.ms;
+    }
+  }
+  CHECK(first_moved_ms > 0);
+  CHECK(first_moved_ms <= 100); // within the nudge time of the push starting
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK_EQ(p.button_polls, 0);
+  CHECK_EQ(p.sum_dx, expected_sum);
+}
+
+TEST(control_withheld_movement_larger_than_one_report_follows_in_the_next) {
+  // A long nudge time and a push that stops just short of the enter threshold:
+  // 300 ms of movement at 0.45 is 30 polls of 6 counts, more than one report.
+  Poller p;
+  p.settings.nudge_hold_time = milliseconds(300);
+  int expected_sum = 0;
+  for (int k = 0; k < 40; ++k) {
+    p.poll(0.45f, 0.0f);
+    expected_sum += expected_delta(0.45f);
+    CHECK(p.last.mouse.dx <= 127);
+  }
+  CHECK_EQ(p.button_polls, 0);
+  CHECK_EQ(p.sum_dx, expected_sum);
+  CHECK_EQ(p.s.owed_dx, 0);
+}
+
+TEST(control_a_nudge_does_not_discard_movement_owed_from_before_it) {
+  // 300 ms at 0.45 is rejected as a nudge at t=300 and is owed 180 counts: one
+  // report takes 127 and 53 are left. A real nudge starts on the very next
+  // polls. It drops its own withheld movement, not those 53 counts: they wait
+  // through the nudge and go out when the cursor is given back.
+  Poller p;
+  p.settings.nudge_hold_time = milliseconds(300);
+  p.hold(0.45f, 0.0f, 30);
+  const int owed_total = 30 * expected_delta(0.45f);
+  CHECK_EQ(p.sum_dx, 127);
+  CHECK_EQ(p.s.owed_dx, owed_total - 127);
+  p.poll(1.0f, 0.0f);
+  p.poll(1.0f, 0.0f);
+  CHECK(p.s.nudge == NudgeDirection::RIGHT);
+  CHECK_EQ(p.s.pending_dx, 0);
+  CHECK_EQ(p.s.owed_dx, owed_total - 127); // untouched by the nudge
+  CHECK_EQ(p.sum_dx, 127);                 // and not sent while the button is down
+  while (p.ms < 1000) {
+    p.poll(0.0f, 0.0f);
+  }
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK_EQ(p.sum_dx, owed_total);
+  CHECK_EQ(p.s.owed_dx, 0);
+  CHECK_EQ(p.sum_dy, 0);
+}
+
+// ---- cursor stays still around a nudge --------------------------------------
+
+TEST(control_a_quick_nudge_and_release_never_moves_the_cursor) {
+  Poller p;
+  p.hold(0.0f, 0.0f, 3);
+  p.flick_right(0.9f); // the nudge starts on the poll at t = 60 ms
+  CHECK(p.s.nudge == NudgeDirection::RIGHT);
+  // Let go straight away: back through 0.6, 0.3 and 0.1 to rest.
+  p.poll(0.6f, 0.0f);
+  p.poll(0.3f, 0.0f);
+  p.poll(0.1f, 0.0f);
+  p.hold(0.0f, 0.0f, 30);
+  CHECK(p.s.nudge == NudgeDirection::NONE);
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK_EQ(p.moved_polls, 0);
+  CHECK_EQ(p.sum_dx, 0);
+  // The click lasted the nudge time: ten 10 ms polls with the button down.
+  CHECK_EQ(p.button_polls, 10);
+}
+
+TEST(control_nudge_lasts_the_nudge_time_then_ends_at_the_exit_threshold) {
+  oc::MouseState s = fresh_mouse();
+  enter_nudge(s, 0.0f, FORWARD_Y * 0.9f); // starts at t = 100 ms
   CHECK(s.nudge == NudgeDirection::FORWARD);
 
-  // Held for less than nudge_hold_time: even a released stick does not drop the nudge yet.
+  // Before the nudge time has passed even a released stick does not end it.
   oc::mouse_step(s, input(0.0f, 0.0f, 150));
   CHECK(s.nudge == NudgeDirection::FORWARD);
-
-  // Next boundary (200 ms) with magnitude 0.85, above the 0.8 exit threshold.
-  oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.85f, 200));
+  oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f, 190));
   CHECK(s.nudge == NudgeDirection::FORWARD);
 
-  // Next boundary (300 ms) with magnitude 0.79, below it.
-  oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.79f, 300));
+  // After it, magnitude 0.85 is above the 0.8 exit threshold: still held.
+  oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.85f, 200));
+  CHECK(s.nudge == NudgeDirection::FORWARD);
+  oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.85f, 250));
+  CHECK(s.nudge == NudgeDirection::FORWARD);
+
+  // 0.79 is below it: released on that very poll, not at a later boundary.
+  const auto out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.79f, 260));
   CHECK(s.nudge == NudgeDirection::NONE);
+  CHECK(s.phase == oc::NudgePhase::SETTLING);
+  CHECK_EQ(out.mouse.buttons, 0);
+  CHECK_EQ(out.mouse.dy, 0);
+}
+
+TEST(control_a_nudge_that_stays_below_the_exit_threshold_clicks_once_and_keeps_still) {
+  // Pushed to 0.6 and held there. 0.6 never reaches the 0.8 exit threshold,
+  // so the click ends after the nudge time, and the cursor must not start
+  // moving although the stick is still deflected.
+  Poller p;
+  p.flick_right(0.6f);
+  CHECK(p.s.nudge == NudgeDirection::RIGHT);
+  p.hold(0.6f, 0.0f, 200);
+  CHECK(p.s.nudge == NudgeDirection::NONE);
+  CHECK(p.s.phase == oc::NudgePhase::SETTLING);
+  CHECK_EQ(p.button_polls, 10);
+  CHECK_EQ(p.moved_polls, 0);
+  // Back to rest: ordinary movement again.
+  p.poll(0.3f, 0.0f);
+  p.hold(0.0f, 0.0f, 5);
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK_EQ(p.moved_polls, 0);
+  for (int k = 1; k <= 10; ++k) {
+    const float x = 0.02f * static_cast<float>(k);
+    p.poll(x, 0.0f);
+    CHECK_EQ(p.last.mouse.dx, expected_delta(x));
+  }
+}
+
+TEST(control_cursor_stays_still_while_the_stick_returns_after_a_held_nudge) {
+  Poller p;
+  p.flick_right(0.95f);
+  p.hold(0.95f, 0.0f, 50); // held well past the nudge time: button stays down
+  CHECK(p.s.nudge == NudgeDirection::RIGHT);
+  CHECK_EQ(p.button_polls, 51);
+  // A slow return stroke, 0.05 per poll, from the 0.8 exit threshold down:
+  // the button comes up on its first poll.
+  for (int k = 16; k >= 0; --k) {
+    p.poll(0.05f * static_cast<float>(k), 0.0f);
+    CHECK_EQ(p.last.mouse.buttons, 0);
+  }
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK_EQ(p.moved_polls, 0);
+  CHECK_EQ(p.button_polls, 51);
+}
+
+TEST(control_pushing_out_again_after_a_nudge_gives_the_cursor_back) {
+  // The way out when the stick does not come back to rest: push it out by
+  // NUDGE_SETTLE_BREAKOUT (0.2) from the lowest point since the nudge ended.
+  Poller p;
+  p.flick_right(0.95f);
+  p.hold(0.95f, 0.0f, 20);
+  p.poll(0.6f, 0.0f);
+  p.hold(0.3f, 0.0f, 20); // parked at 0.3, never at rest
+  CHECK(p.s.phase == oc::NudgePhase::SETTLING);
+  CHECK_EQ(p.moved_polls, 0);
+  // Slowly outward, 0.02 per poll (too slow to be a second nudge).
+  for (int k = 1; k <= 7; ++k) {
+    p.poll(0.3f + 0.02f * static_cast<float>(k), 0.0f); // up to 0.44
+  }
+  CHECK(p.s.phase == oc::NudgePhase::SETTLING);
+  CHECK_EQ(p.moved_polls, 0);
+  for (int k = 8; k <= 13; ++k) {
+    p.poll(0.3f + 0.02f * static_cast<float>(k), 0.0f); // up to 0.56
+  }
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK_EQ(p.last.mouse.dx, expected_delta(0.56f));
+  CHECK_EQ(p.button_polls, 21);
+}
+
+TEST(control_a_second_nudge_before_the_stick_is_back_at_rest_still_clicks) {
+  Poller p;
+  p.flick_right(0.95f);
+  p.hold(0.95f, 0.0f, 20);
+  const int first_click_polls = p.button_polls;
+  p.poll(0.5f, 0.0f);
+  p.hold(0.2f, 0.0f, 3); // most of the way back, not at rest
+  CHECK(p.s.phase == oc::NudgePhase::SETTLING);
+  // Second flick from 0.2.
+  p.poll(0.5f, 0.0f);
+  p.poll(0.9f, 0.0f);
+  p.poll(0.9f, 0.0f);
+  CHECK(p.s.nudge == NudgeDirection::RIGHT);
+  CHECK_EQ(p.button_polls, first_click_polls + 1);
+  CHECK_EQ(p.moved_polls, 0);
+}
+
+TEST(control_a_second_nudge_that_crosses_the_breakout_over_several_polls_still_clicks) {
+  // The second rise goes 0.2 to 0.77 in 60 ms, more than the enter threshold
+  // within the nudge time, but it takes three polls to get NUDGE_SETTLE_BREAKOUT
+  // above the low point. It must be measured from where it started (0.2), not
+  // from the poll before the breakout (0.39), or it never reaches the threshold.
+  Poller p;
+  int presses = 0;
+  bool down = false;
+  const auto poll = [&](float x) {
+    p.poll(x, 0.0f);
+    const bool now_down = p.last.mouse.buttons != 0;
+    presses += (now_down && !down) ? 1 : 0;
+    down = now_down;
+  };
+  for (int k = 0; k < 10; ++k) {
+    poll(0.95f); // t = 10 .. 100: the first nudge
+  }
+  poll(0.8f);
+  poll(0.6f);
+  for (int k = 0; k < 8; ++k) {
+    poll(0.2f); // t = 130 .. 200: most of the way back, not at rest
+  }
+  CHECK(p.s.phase == oc::NudgePhase::SETTLING);
+  CHECK_EQ(presses, 1);
+  for (float x : {0.30f, 0.39f, 0.48f, 0.57f, 0.67f, 0.77f}) {
+    poll(x); // t = 210 .. 260
+  }
+  for (int k = 0; k < 7; ++k) {
+    poll(0.77f); // t = 270 .. 330
+  }
+  CHECK_EQ(presses, 2);
+  CHECK(p.s.nudge == NudgeDirection::RIGHT);
+  CHECK_EQ(p.moved_polls, 0);
+}
+
+TEST(control_a_slow_push_out_while_settling_still_gives_the_cursor_back) {
+  // Following a rise while settling must not turn a slow push into a gesture:
+  // 0.02 a poll is under the nudge pace, so the breakout hands over to IDLE.
+  Poller p;
+  p.flick_right(0.95f);
+  p.hold(0.95f, 0.0f, 20);
+  p.poll(0.5f, 0.0f);
+  p.hold(0.2f, 0.0f, 3);
+  CHECK(p.s.phase == oc::NudgePhase::SETTLING);
+  const int clicks = p.button_polls;
+  for (int k = 1; k <= 20; ++k) {
+    p.poll(0.2f + 0.02f * static_cast<float>(k), 0.0f);
+  }
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK(p.moved_polls > 0);
+  CHECK_EQ(p.button_polls, clicks);
+}
+
+TEST(control_a_10_ms_nudge_time_works_with_real_poll_intervals) {
+  // The loop sleeps 10 ms after its sensor and HID work, so real intervals are
+  // a little over 10 ms. With the nudge time at the console's smallest step
+  // (10 ms), a jump over the threshold in one interval is still a nudge.
+  const auto step = [](oc::MouseState &s, float x, int ms) {
+    oc::StepInput in = input(x, 0.0f, ms);
+    in.settings.nudge_hold_time = milliseconds(10);
+    return oc::mouse_step(s, in);
+  };
+  {
+    oc::MouseState s = fresh_mouse();
+    const auto first = step(s, 0.9f, 11);
+    CHECK_EQ(first.mouse.buttons, 0);
+    CHECK_EQ(first.mouse.dx, 0);
+    const auto second = step(s, 0.9f, 22);
+    CHECK_EQ(second.mouse.buttons, 0x02);
+    CHECK_EQ(second.mouse.dx, 0);
+    CHECK(s.nudge == NudgeDirection::RIGHT);
+  }
+  {
+    // Exactly 10 ms apart, as before.
+    oc::MouseState s = fresh_mouse();
+    step(s, 0.9f, 10);
+    CHECK_EQ(step(s, 0.9f, 20).mouse.buttons, 0x02);
+  }
+  {
+    // A rise that needs two intervals does not fit in 10 ms: no click, and the
+    // movement is all sent.
+    oc::MouseState s = fresh_mouse();
+    int sum_dx = 0;
+    std::uint8_t buttons = 0;
+    const float xs[] = {0.45f, 0.9f, 0.9f, 0.9f};
+    int expected = 0;
+    for (int k = 0; k < 4; ++k) {
+      const auto out = step(s, xs[k], 11 * (k + 1));
+      sum_dx += out.mouse.dx;
+      buttons |= out.mouse.buttons;
+      expected += expected_delta(xs[k]);
+    }
+    CHECK_EQ(buttons, 0);
+    CHECK_EQ(sum_dx, expected);
+  }
+  {
+    // One long gap is not a short nudge: after 200 ms without a poll, a push
+    // to 0.9 is slower than the nudge pace and moves the cursor at once.
+    oc::MouseState s = fresh_mouse();
+    const auto out = step(s, 0.9f, 200);
+    CHECK_EQ(out.mouse.dx, expected_delta(0.9f));
+    CHECK_EQ(step(s, 0.9f, 211).mouse.buttons, 0);
+  }
+}
+
+TEST(control_nudge_time_is_clamped_inside_the_control_loop) {
+  {
+    // Zero: no division by zero, and no nudge can fit in it, so a hard push
+    // is plain movement from the first poll.
+    Poller p;
+    p.settings.nudge_hold_time = milliseconds(0);
+    for (int k = 0; k < 30; ++k) {
+      p.poll(0.9f, 0.0f);
+      CHECK_EQ(p.last.mouse.dx, expected_delta(0.9f));
+    }
+    CHECK_EQ(p.button_polls, 0);
+  }
+  {
+    // An hour: movement is withheld for NUDGE_MAX_TIME (1 s) at most.
+    Poller p;
+    p.settings.nudge_hold_time = std::chrono::hours(1);
+    int expected_sum = 0;
+    for (int k = 0; k < 110; ++k) {
+      p.poll(0.4f, 0.0f);
+      expected_sum += expected_delta(0.4f);
+    }
+    CHECK(p.s.phase == oc::NudgePhase::IDLE);
+    CHECK_EQ(p.button_polls, 0);
+    CHECK_EQ(p.sum_dx, expected_sum);
+  }
 }
 
 // ---- per-report output ------------------------------------------------------
@@ -243,7 +675,7 @@ TEST(control_forward_sets_button_1_right_sets_button_2_none_clears) {
   auto out = enter_nudge(s, 0.9f, 0.0f);
   CHECK(s.nudge == NudgeDirection::RIGHT);
   CHECK_EQ(out.mouse.buttons, 0x02);
-  // Release at the next boundary: buttons clear.
+  // Released once the nudge time has passed: buttons clear.
   out = oc::mouse_step(s, input(0.0f, 0.0f, 200));
   CHECK(s.nudge == NudgeDirection::NONE);
   CHECK_EQ(out.mouse.buttons, 0);
@@ -260,10 +692,11 @@ TEST(control_no_cursor_motion_while_nudging) {
 }
 
 TEST(control_none_state_motion_is_stick_times_sensitivity) {
-  oc::MouseState s = fresh_mouse();
-  // Magnitude 0.47: under the 0.5 enter threshold, so plain cursor motion.
-  const auto out = oc::mouse_step(s, input(0.4f, -0.25f, 10));
-  CHECK_EQ(out.mouse.dx, expected_delta(0.4f));
+  // The stick is already there on the first sample, so no gesture is pending.
+  oc::MouseState s;
+  oc::mouse_step(s, input(0.5f, -0.25f, 0));
+  const auto out = oc::mouse_step(s, input(0.5f, -0.25f, 10));
+  CHECK_EQ(out.mouse.dx, expected_delta(0.5f));
   CHECK_EQ(out.mouse.dy, expected_delta(-0.25f));
   CHECK_EQ(out.mouse.wheel, 0);
   CHECK_EQ(out.mouse.buttons, 0);
@@ -271,11 +704,9 @@ TEST(control_none_state_motion_is_stick_times_sensitivity) {
 }
 
 TEST(control_none_state_motion_clamps_to_127) {
-  oc::MouseState s = fresh_mouse();
-  // 150 counts before clamping; nudge clicks off, since a jump this big is a nudge.
-  oc::StepInput in = input(10.0f, -10.0f, 10);
-  in.settings.nudge_enabled = false;
-  const auto out = oc::mouse_step(s, in);
+  oc::MouseState s;
+  oc::mouse_step(s, input(10.0f, -10.0f, 0));
+  const auto out = oc::mouse_step(s, input(10.0f, -10.0f, 10)); // 150 counts before clamping
   CHECK_EQ(out.mouse.dx, 127);
   CHECK_EQ(out.mouse.dy, -127);
 }
@@ -286,9 +717,10 @@ TEST(control_scroll_left_and_back_tick_every_divider_poll_only) {
     const float x = left ? -0.9f : 0.0f;
     const float y = left ? 0.0f : -FORWARD_Y * 0.9f;
     const std::int8_t expected = left ? oc::SCROLL_STEP : -oc::SCROLL_STEP;
-    // The entry poll counts as poll 1; stay inside the next hold window.
+    // The entry poll (at 100 ms) counts as poll 1.
     for (int poll = 1; poll <= 2 * oc::SCROLL_POLL_DIVIDER; ++poll) {
-      const auto out = oc::mouse_step(s, input(x, y, 100 + (poll - 1) * 10));
+      const auto out =
+          poll == 1 ? enter_nudge(s, x, y) : oc::mouse_step(s, input(x, y, 100 + (poll - 1) * 10));
       CHECK(s.nudge == (left ? NudgeDirection::LEFT : NudgeDirection::BACK));
       const bool tick = poll % oc::SCROLL_POLL_DIVIDER == 0;
       CHECK_EQ(out.mouse.wheel, tick ? expected : 0);
@@ -305,7 +737,8 @@ TEST(control_scroll_count_resets_on_nudge_entry) {
   CHECK_EQ(s.scroll_poll_count, 3);
   oc::mouse_step(s, input(0.0f, 0.0f, 200)); // released: NONE
   CHECK(s.nudge == NudgeDirection::NONE);
-  // Re-enter at the next boundary; the count restarts from the entry poll.
+  // Nudge again; the count restarts from the entry poll.
+  oc::mouse_step(s, input(-0.9f, 0.0f, 290));
   oc::mouse_step(s, input(-0.9f, 0.0f, 300));
   CHECK(s.nudge == NudgeDirection::LEFT);
   CHECK_EQ(s.scroll_poll_count, 1);
@@ -322,7 +755,7 @@ TEST(control_mouse_recalibration_while_nudge_forward_sends_neutral_around_the_sw
   ports.clock = at(5000);
   oc::MouseState s;
   oc::mouse_tick(s, input(0.0f, 0.0f, 0), ports);
-  oc::mouse_tick(s, input(0.0f, FORWARD_Y * 0.9f, 100), ports);
+  enter_nudge_tick(s, ports, 0.0f, FORWARD_Y * 0.9f);
   CHECK(s.nudge == NudgeDirection::FORWARD);
   CHECK_EQ(ports.mouse.back().buttons, 0x01); // the button is held going in
   ports.calls.clear();
@@ -374,23 +807,26 @@ TEST(control_xac_recalibration_sends_neutral_around_the_sweep) {
   }
 }
 
-TEST(control_recalibration_restarts_the_nudge_window_at_the_post_sweep_sample) {
+TEST(control_recalibration_restarts_the_rise_measurement_from_the_post_sweep_sample) {
   FakePorts ports;
   ports.clock = at(1000);
   ports.post_sweep = {0.0f, FORWARD_Y * 0.9f, 0.0f, 0.0f}; // stick still held after the sweep
   oc::MouseState s;
   oc::mouse_tick(s, input(0.0f, 0.0f, 0), ports);
   oc::mouse_tick(s, input(0.0f, 0.0f, 500, true), ports);
-  // The trailing window restarts at the post-sweep sample, so the stick still
-  // held there has not risen at all. (With the pre-sweep rest of 0 still in
-  // the window this would wrongly enter.)
-  CHECK_EQ(s.recent.size(), size_t{1});
-  CHECK(s.recent.front().at == at(1000));
-  CHECK_NEAR(s.recent.front().magnitude, 0.9f, 1e-6);
-  oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f, 1050));
-  CHECK(s.nudge == NudgeDirection::NONE);
-  oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f, 1100));
-  CHECK(s.nudge == NudgeDirection::NONE);
+  CHECK(s.last_time == at(1000));
+  CHECK_NEAR(s.last_mag, 0.9f, 1e-6);
+  CHECK(s.phase == oc::NudgePhase::IDLE);
+
+  // The stick has not moved since the post-sweep sample, so there is no rise:
+  // no gesture, and the cursor follows the stick at once. (Measured against
+  // the pre-sweep rest reading this would wrongly start a nudge.)
+  for (int ms = 1010; ms <= 1200; ms += 10) {
+    const auto out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f, ms));
+    CHECK(s.nudge == NudgeDirection::NONE);
+    CHECK(s.phase == oc::NudgePhase::IDLE);
+    CHECK_EQ(out.mouse.dy, expected_delta(FORWARD_Y * 0.9f));
+  }
 }
 
 TEST(control_recalibration_resets_the_drift_compensator) {
@@ -626,12 +1062,13 @@ TEST(control_mouse_nudge_disabled_never_starts_a_nudge) {
 TEST(control_mouse_turning_nudge_off_mid_hold_releases_at_once) {
   FakePorts ports;
   oc::MouseState s = fresh_mouse();
-  oc::mouse_tick(s, input(0.0f, FORWARD_Y * 0.9f, 100), ports);
+  enter_nudge_tick(s, ports, 0.0f, FORWARD_Y * 0.9f);
   CHECK(s.nudge == NudgeDirection::FORWARD);
   CHECK_EQ(ports.mouse.back().buttons, 0x01);
 
-  // Switched off between window boundaries with the stick still pushed: the
-  // button comes up on this tick and the cursor follows the stick again.
+  // Switched off before the nudge time has passed, with the stick still
+  // pushed: the button comes up on this tick and the cursor follows the stick
+  // again.
   oc::mouse_tick(s, nudge_off(input(0.0f, FORWARD_Y * 0.9f, 150)), ports);
   CHECK(s.nudge == NudgeDirection::NONE);
   CHECK_EQ(ports.mouse.back().buttons, 0);
@@ -666,6 +1103,7 @@ TEST(control_mouse_turning_nudge_back_on_does_not_nudge_from_a_stale_reading) {
   for (int ms = 510; ms <= 600; ms += 10) {
     oc::mouse_step(s, input(0.0f, 0.0f, ms));
   }
+  oc::mouse_step(s, input(0.9f, 0.0f, 690));
   oc::mouse_step(s, input(0.9f, 0.0f, 700));
   CHECK(s.nudge == NudgeDirection::RIGHT);
 }
@@ -684,11 +1122,35 @@ TEST(control_mouse_re_enabling_mid_window_does_not_click_from_movement_made_whil
     CHECK_EQ(out.mouse.buttons, 0);
   }
   // A fresh push from rest still nudges.
-  for (int ms = 310; ms <= 550; ms += 10) {
+  for (int ms = 310; ms <= 450; ms += 10) {
     oc::mouse_step(s, input(0.0f, 0.0f, ms));
   }
+  oc::mouse_step(s, input(0.9f, 0.0f, 550));
   oc::mouse_step(s, input(0.9f, 0.0f, 560));
   CHECK(s.nudge == NudgeDirection::RIGHT);
+}
+
+TEST(control_mouse_turning_nudge_off_sends_withheld_movement_and_ends_settling) {
+  {
+    // Off while a gesture is pending: what it withheld goes out at once.
+    oc::MouseState s = fresh_mouse();
+    auto out = oc::mouse_step(s, input(0.4f, 0.0f, 10));
+    CHECK(s.phase == oc::NudgePhase::PENDING);
+    CHECK_EQ(out.mouse.dx, 0);
+    out = oc::mouse_step(s, nudge_off(input(0.4f, 0.0f, 20)));
+    CHECK(s.phase == oc::NudgePhase::IDLE);
+    CHECK_EQ(out.mouse.dx, 2 * expected_delta(0.4f));
+  }
+  {
+    // Off while the cursor is kept still after a nudge: it moves again.
+    Poller p;
+    p.flick_right(0.6f);
+    p.hold(0.6f, 0.0f, 30);
+    CHECK(p.s.phase == oc::NudgePhase::SETTLING);
+    const auto out = oc::mouse_step(p.s, nudge_off(input(0.6f, 0.0f, p.ms + 10)));
+    CHECK(p.s.phase == oc::NudgePhase::IDLE);
+    CHECK_EQ(out.mouse.dx, expected_delta(0.6f));
+  }
 }
 
 TEST(control_xac_output_ignores_the_nudge_switch) {
@@ -814,7 +1276,7 @@ TEST(control_mouse_observed_follows_a_recovery_from_a_boot_time_fault) {
 TEST(control_mouse_sensor_fault_releases_a_held_nudge) {
   FakePorts ports;
   oc::MouseState s = fresh_mouse();
-  oc::mouse_tick(s, input(0.9f, 0.0f, 100), ports);
+  enter_nudge_tick(s, ports, 0.9f, 0.0f);
   CHECK(s.nudge == NudgeDirection::RIGHT);
   CHECK_EQ(ports.mouse.back().buttons, 0x02);
 
@@ -963,7 +1425,7 @@ oc::StepInput held(oc::StepInput in) {
 TEST(control_mouse_output_hold_sends_neutral_and_releases_a_held_nudge) {
   FakePorts ports;
   oc::MouseState s = fresh_mouse();
-  oc::mouse_tick(s, input(0.9f, 0.0f, 100), ports);
+  enter_nudge_tick(s, ports, 0.9f, 0.0f);
   CHECK(s.nudge == NudgeDirection::RIGHT);
   CHECK_EQ(ports.mouse.back().buttons, 0x02);
 
@@ -988,6 +1450,20 @@ TEST(control_mouse_output_hold_pre_empts_a_recalibration_request) {
   CHECK_EQ(ports.count("run_sweep"), 0);
   CHECK_EQ(ports.calls.size(), size_t{1});
   CHECK_EQ(ports.mouse.back().buttons, 0);
+}
+
+TEST(control_mouse_output_hold_drops_movement_a_pending_gesture_withheld) {
+  FakePorts ports;
+  oc::MouseState s = fresh_mouse();
+  oc::mouse_tick(s, input(0.4f, 0.0f, 10), ports);
+  CHECK(s.phase == oc::NudgePhase::PENDING);
+  CHECK_EQ(ports.mouse.back().dx, 0);
+  oc::mouse_tick(s, held(input(0.4f, 0.0f, 20)), ports);
+  CHECK_EQ(ports.mouse.back().dx, 0);
+  // Released: the cursor follows the stick, with no burst from before the hold.
+  oc::mouse_tick(s, input(0.4f, 0.0f, 30), ports);
+  CHECK(s.phase == oc::NudgePhase::IDLE);
+  CHECK_EQ(ports.mouse.back().dx, expected_delta(0.4f));
 }
 
 TEST(control_mouse_output_hold_release_resumes_without_a_bogus_nudge) {
@@ -1492,9 +1968,16 @@ TEST(control_nudge_calibration_cancel_changes_nothing_and_the_cursor_moves_again
   CHECK(finals.front().status == Status::CANCELLED);
   CHECK(!finals.front().message.empty());
 
+  // The detector starts fresh, so this push is followed like any other: it is
+  // not a nudge, and all of its movement reaches the cursor.
   ports.mouse.clear();
-  oc::mouse_tick(s, input(0.4f, 0.0f, t + 10), ports);
-  CHECK_EQ(ports.mouse.back().dx, expected_delta(0.4f));
+  int sum_dx = 0;
+  for (int i = 1; i <= 20; ++i) {
+    oc::mouse_tick(s, input(0.4f, 0.0f, t + 10 * i), ports);
+    CHECK_EQ(ports.mouse.back().buttons, 0);
+    sum_dx += ports.mouse.back().dx;
+  }
+  CHECK_EQ(sum_dx, 20 * expected_delta(0.4f));
 }
 
 TEST(control_nudge_calibration_start_and_cancel_in_one_tick_end_cancelled) {
@@ -1642,8 +2125,9 @@ TEST(nudge_calibration_gate_finish_drops_an_untaken_cancel) {
 
 TEST(control_left_click_does_not_move_the_cursor_before_it_settles) {
   oc::MouseState s = fresh_mouse();
+  enter_nudge(s, 0.0f, FORWARD_Y * 0.8f); // left click down at t = 100
   // Push forward and keep going a little further: the anchor follows.
-  for (int t = 100; t < 200; t += 10) {
+  for (int t = 110; t < 200; t += 10) {
     const auto out = oc::mouse_step(s, input(0.0f, FORWARD_Y * (0.8f + 0.001f * (t - 100)), t));
     CHECK(s.nudge == NudgeDirection::FORWARD);
     CHECK_EQ(out.mouse.buttons, 0x01);
@@ -1654,7 +2138,7 @@ TEST(control_left_click_does_not_move_the_cursor_before_it_settles) {
 
 TEST(control_held_left_click_drags_relative_to_where_it_settled) {
   oc::MouseState s = fresh_mouse();
-  oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f, 100)); // left click down
+  enter_nudge(s, 0.0f, FORWARD_Y * 0.9f); // left click down at t = 100
   oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.9f, 150));
   // Settled at t = 200 with the stick still held: no creep while it stays put.
   auto out = oc::mouse_step(s, input(0.05f, FORWARD_Y * 0.9f, 200));
@@ -1666,9 +2150,12 @@ TEST(control_held_left_click_drags_relative_to_where_it_settled) {
   CHECK_EQ(out.mouse.buttons, 0x01);
   CHECK(out.mouse.dx > 0);
   CHECK_EQ(out.mouse.dy, 0);
-  // Easing back towards center (still above the 0.8 exit... here 0.85) drags back.
+  // Back at the anchor and eased a little toward center (0.85, still above the
+  // 0.8 exit): the button stays down and the cursor does not move.
   out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.85f, 220));
   CHECK_EQ(out.mouse.buttons, 0x01);
+  CHECK_EQ(out.mouse.dx, 0);
+  CHECK_EQ(out.mouse.dy, 0);
   // Further back, past the exit threshold, lets go.
   out = oc::mouse_step(s, input(0.0f, FORWARD_Y * 0.3f, 230));
   CHECK(s.nudge == NudgeDirection::NONE);
@@ -1678,10 +2165,547 @@ TEST(control_held_left_click_drags_relative_to_where_it_settled) {
 TEST(control_held_right_click_and_scroll_still_do_not_move_the_cursor) {
   for (const float x : {0.9f, -0.9f}) {
     oc::MouseState s = fresh_mouse();
-    oc::mouse_step(s, input(x, 0.0f, 100));
+    enter_nudge(s, x, 0.0f);
     const auto out = oc::mouse_step(s, input(x, 0.5f, 300));
     CHECK(s.nudge != NudgeDirection::NONE);
     CHECK_EQ(out.mouse.dx, 0);
     CHECK_EQ(out.mouse.dy, 0);
+  }
+}
+
+// ---- left click: no drag on the way back ------------------------------------
+
+namespace {
+
+oc::StepInput calibrated_input(float x, float y, int ms) {
+  oc::StepInput in = input(x, y, ms);
+  in.settings.nudge_distance_threshold = 0.5f;
+  in.settings.nudge_exit_threshold = 0.45f;
+  in.settings.nudge_hold_time = milliseconds(100);
+  return in;
+}
+
+// Moves the stick in a straight line from (x0, y0) at t0 to (x1, y1) at t1, 10 ms
+// a poll, appending every report. Returns the next free time.
+int move_stick(oc::MouseState &s, std::vector<oc::MouseReport> &reports, float x0, float y0,
+               float x1, float y1, int t0, int t1) {
+  for (int t = t0 + 10; t <= t1; t += 10) {
+    const float f = static_cast<float>(t - t0) / static_cast<float>(t1 - t0);
+    reports.push_back(
+        oc::mouse_step(s, calibrated_input(x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, t)).mouse);
+  }
+  return t1 + 10;
+}
+
+} // namespace
+
+TEST(control_left_click_does_not_drag_while_the_stick_returns_to_center) {
+  oc::MouseState s;
+  oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+  std::vector<oc::MouseReport> reports;
+  move_stick(s, reports, 0.0f, 0.0f, 0.0f, FORWARD_Y * 0.9f, 0, 30);
+  CHECK(s.nudge == NudgeDirection::FORWARD);
+  // Held past nudge_hold_time, then eased back to center over 200 ms.
+  for (int t = 40; t <= 200; t += 10) {
+    reports.push_back(oc::mouse_step(s, calibrated_input(0.0f, FORWARD_Y * 0.9f, t)).mouse);
+  }
+  const std::size_t before_return = reports.size();
+  move_stick(s, reports, 0.0f, FORWARD_Y * 0.9f, 0.0f, 0.0f, 200, 400);
+  bool released = false;
+  for (std::size_t i = 0; i < reports.size(); ++i) {
+    if (reports[i].buttons == 0x01) {
+      CHECK_EQ(reports[i].dx, 0);
+      CHECK_EQ(reports[i].dy, 0);
+    } else if (i >= before_return) {
+      released = true;
+    }
+  }
+  CHECK(released);
+  CHECK(s.nudge == NudgeDirection::NONE);
+}
+
+TEST(control_left_click_still_drags_when_steered_sideways_or_further_out) {
+  oc::MouseState s;
+  oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+  std::vector<oc::MouseReport> reports;
+  move_stick(s, reports, 0.0f, 0.0f, 0.0f, FORWARD_Y * 0.9f, 0, 30);
+  for (int t = 40; t <= 200; t += 10) {
+    oc::mouse_step(s, calibrated_input(0.0f, FORWARD_Y * 0.9f, t));
+  }
+  auto out = oc::mouse_step(s, calibrated_input(0.5f, FORWARD_Y * 0.9f, 210));
+  CHECK_EQ(out.mouse.buttons, 0x01);
+  CHECK(out.mouse.dx > 0);
+  // Eased back short of the push: no drag. Pushed out again: drags again.
+  out = oc::mouse_step(s, calibrated_input(0.0f, FORWARD_Y * 0.6f, 220));
+  CHECK_EQ(out.mouse.buttons, 0x01);
+  CHECK_EQ(out.mouse.dy, 0);
+  out = oc::mouse_step(s, calibrated_input(0.0f, FORWARD_Y * 1.3f, 230));
+  CHECK_EQ(out.mouse.buttons, 0x01);
+  CHECK(out.mouse.dy != 0);
+}
+
+// ---- fast reversals do not click --------------------------------------------
+
+namespace {
+
+// Eases the stick from rest to (x, y) over `ms`, slowly enough not to nudge.
+int ease_to(oc::MouseState &s, float x, float y, int t0, int ms = 400) {
+  std::vector<oc::MouseReport> r;
+  return move_stick(s, r, 0.0f, 0.0f, x, y, t0, t0 + ms);
+}
+
+bool any_click_or_wheel(const std::vector<oc::MouseReport> &reports) {
+  for (const auto &r : reports) {
+    if (r.buttons != 0 || r.wheel != 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Holds the stick at (x, y) for `ms` from t, appending the reports.
+int hold_stick(oc::MouseState &s, std::vector<oc::MouseReport> &reports, float x, float y, int t,
+               int ms) {
+  for (const int end = t + ms; t < end; t += 10) {
+    reports.push_back(oc::mouse_step(s, calibrated_input(x, y, t)).mouse);
+  }
+  return t;
+}
+
+} // namespace
+
+TEST(control_nudge_ignores_a_fast_left_to_right_reversal) {
+  oc::MouseState s;
+  oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+  int t = ease_to(s, -0.6f, 0.0f, 0);
+  std::vector<oc::MouseReport> reports;
+  t = hold_stick(s, reports, -0.6f, 0.0f, t, 100);
+  t = move_stick(s, reports, -0.6f, 0.0f, 0.6f, 0.0f, t - 10, t + 50);
+  hold_stick(s, reports, 0.6f, 0.0f, t, 300);
+  CHECK(!any_click_or_wheel(reports));
+  CHECK(s.nudge == NudgeDirection::NONE);
+}
+
+TEST(control_nudge_ignores_a_fast_forward_to_back_reversal) {
+  oc::MouseState s;
+  oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+  int t = ease_to(s, 0.0f, FORWARD_Y * 0.6f, 0);
+  std::vector<oc::MouseReport> reports;
+  t = hold_stick(s, reports, 0.0f, FORWARD_Y * 0.6f, t, 100);
+  t = move_stick(s, reports, 0.0f, FORWARD_Y * 0.6f, 0.0f, -FORWARD_Y * 0.6f, t - 10, t + 50);
+  hold_stick(s, reports, 0.0f, -FORWARD_Y * 0.6f, t, 300);
+  CHECK(!any_click_or_wheel(reports));
+}
+
+TEST(control_nudge_ignores_the_spring_overshoot_after_a_release) {
+  oc::MouseState s;
+  oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+  std::vector<oc::MouseReport> reports;
+  move_stick(s, reports, 0.0f, 0.0f, 0.9f, 0.0f, 0, 30); // right click
+  CHECK(s.nudge == NudgeDirection::RIGHT);
+  for (int t = 40; t <= 200; t += 10) {
+    oc::mouse_step(s, calibrated_input(0.9f, 0.0f, t));
+  }
+  // Released, and the spring throws it 0.7 to the other side before it settles.
+  reports.clear();
+  int t = move_stick(s, reports, 0.9f, 0.0f, -0.7f, 0.0f, 200, 240);
+  hold_stick(s, reports, -0.7f, 0.0f, t, 200);
+  for (const auto &r : reports) {
+    CHECK_EQ(r.wheel, 0);
+  }
+  CHECK(s.nudge == NudgeDirection::NONE);
+}
+
+TEST(control_nudge_from_rest_still_clicks_and_a_diagonal_push_survives_boundary_jitter) {
+  {
+    oc::MouseState s;
+    oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+    oc::mouse_step(s, calibrated_input(0.9f, 0.0f, 30));
+    oc::mouse_step(s, calibrated_input(0.9f, 0.0f, 40));
+    CHECK(s.nudge == NudgeDirection::RIGHT);
+  }
+  // Toward (0.55, forward 0.55), wobbling a few degrees across the RIGHT/FORWARD boundary.
+  oc::MouseState s;
+  oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+  const float xs[] = {0.2f, 0.45f, 0.58f, 0.52f};
+  const float ys[] = {0.2f, 0.45f, 0.52f, 0.58f};
+  bool clicked = false;
+  for (int i = 0; i < 4; ++i) {
+    const auto out = oc::mouse_step(s, calibrated_input(xs[i], FORWARD_Y * ys[i], 10 * (i + 1)));
+    clicked = clicked || out.mouse.buttons != 0;
+  }
+  CHECK(clicked);
+}
+
+TEST(control_nudge_works_again_once_the_reversal_window_has_passed) {
+  oc::MouseState s;
+  oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+  int t = ease_to(s, -0.6f, 0.0f, 0);
+  std::vector<oc::MouseReport> reports;
+  t = move_stick(s, reports, -0.6f, 0.0f, 0.0f, 0.0f, t - 10, t + 50);
+  t = hold_stick(s, reports, 0.0f, 0.0f, t, 300); // rest longer than nudge_hold_time
+  CHECK(s.nudge == NudgeDirection::NONE);
+  oc::mouse_step(s, calibrated_input(0.9f, 0.0f, t));
+  const auto out = oc::mouse_step(s, calibrated_input(0.9f, 0.0f, t + 10));
+  CHECK(s.nudge == NudgeDirection::RIGHT);
+  CHECK_EQ(out.mouse.buttons, 0x02);
+}
+
+// ---- nudge calibration end resets the drift compensator ---------------------
+
+TEST(control_cancelled_nudge_calibration_restarts_the_drift_idle_timer) {
+  FakePorts ports;
+  oc::MouseState s;
+  ports.clock = at(0);
+  oc::mouse_tick(s, input(0.0f, 0.0f, 0, false, 5.0f, 5.0f), ports); // idle since t = 0
+  oc::StepInput in = input(0.0f, 0.0f, 100, false, 5.0f, 5.0f);
+  in.nudge_calibration_start = true;
+  oc::mouse_tick(s, in, ports);
+  CHECK(s.nudge_calibration.running());
+  oc::mouse_tick(s, input(0.0f, 0.0f, 1500, false, 5.0f, 5.0f), ports);
+  ports.calls.clear();
+  // Cancelled more than the drift dwell (2 s) after the first tick.
+  in = input(0.0f, 0.0f, 2500, false, 5.0f, 5.0f);
+  in.nudge_calibration_cancel = true;
+  oc::mouse_tick(s, in, ports);
+  CHECK(!s.nudge_calibration.running());
+  CHECK_EQ(ports.count("apply_drift"), 0);
+  oc::mouse_tick(s, input(0.0f, 0.0f, 2510, false, 5.0f, 5.0f), ports);
+  CHECK_EQ(ports.count("apply_drift"), 0);
+}
+
+// ---- nudge calibration gate: cancel is part of the state --------------------
+
+TEST(nudge_calibration_gate_cancel_after_finish_does_not_kill_the_next_start) {
+  oc::NudgeCalibrationGate gate;
+  std::error_code ec;
+  CHECK(gate.request_start(ec));
+  CHECK(gate.take_start());
+  gate.finish();
+  // Sequential behaviour only: the race (a finish() between request_cancel()'s
+  // load and store in the old gate) cannot be reproduced in a unit test.
+  CHECK(!gate.request_cancel()); // too late: nothing to cancel
+  CHECK(gate.request_start(ec));
+  CHECK(gate.take_start());
+  CHECK(!gate.take_cancel());
+  CHECK(gate.busy());
+}
+
+TEST(nudge_calibration_gate_cancel_while_requested_is_taken_after_the_start) {
+  oc::NudgeCalibrationGate gate;
+  std::error_code ec;
+  CHECK(gate.request_start(ec));
+  CHECK(gate.request_cancel());
+  CHECK(gate.request_cancel()); // already pending
+  CHECK(!gate.take_cancel());   // not started yet
+  CHECK(gate.take_start());
+  CHECK(gate.take_cancel());
+  CHECK(!gate.take_cancel());
+  CHECK(gate.busy()); // until finish()
+  gate.finish();
+  CHECK(!gate.busy());
+}
+
+// ---- reversal veto: only samples before the rise, clearly farther out --------
+
+TEST(control_nudge_clicks_a_curved_push_whose_path_leans_sideways_first) {
+  oc::MouseState s;
+  const float pts[][2] = {{0, 0},
+                          {0, 0},
+                          {0.15f, 0},
+                          {0.1f, FORWARD_Y * 0.4f},
+                          {0, FORWARD_Y * 0.7f},
+                          {0, FORWARD_Y * 0.9f}};
+  int t = 0;
+  for (const float *p : pts) {
+    oc::mouse_step(s, input(p[0], p[1], t));
+    t += 10;
+  }
+  CHECK(s.nudge == NudgeDirection::FORWARD);
+}
+
+TEST(control_nudge_clicks_from_a_resting_offset_at_a_wide_angle_to_it) {
+  oc::MouseState s;
+  for (int t = 0; t <= 200; t += 10) {
+    oc::mouse_step(s, input(0.12f, 0.0f, t));
+  }
+  oc::mouse_step(s, input(0.12f, FORWARD_Y * 0.4f, 210));
+  oc::mouse_step(s, input(0.12f, FORWARD_Y * 0.8f, 220));
+  oc::mouse_step(s, input(0.12f, FORWARD_Y * 0.8f, 230));
+  CHECK(s.nudge == NudgeDirection::FORWARD);
+}
+
+TEST(control_nudge_ignores_a_fast_reversal_that_skips_center) {
+  oc::MouseState s;
+  oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+  int t = ease_to(s, -0.6f, 0.0f, 0);
+  std::vector<oc::MouseReport> reports;
+  t = hold_stick(s, reports, -0.6f, 0.0f, t, 100);
+  const float xs[] = {-0.1f, 0.4f, 0.7f, 0.7f, 0.7f};
+  for (const float x : xs) {
+    reports.push_back(oc::mouse_step(s, calibrated_input(x, 0.0f, t)).mouse);
+    t += 10;
+  }
+  CHECK(!any_click_or_wheel(reports));
+}
+
+TEST(control_nudge_ignores_a_smooth_swing_through_center_of_any_duration) {
+  for (int swing = 60; swing <= 400; swing += 20) {
+    oc::MouseState s;
+    int t = 0;
+    for (; t <= 500; t += 10) {
+      oc::mouse_step(s, input(-0.6f * static_cast<float>(t) / 500.0f, 0.0f, t));
+    }
+    for (int k = 0; k < 20; ++k, t += 10) {
+      oc::mouse_step(s, input(-0.6f, 0.0f, t));
+    }
+    const int t0 = t;
+    bool clicked = false;
+    for (; t <= t0 + swing + 200; t += 10) {
+      const float u = std::fmin(1.0f, static_cast<float>(t - t0) / static_cast<float>(swing));
+      const auto out = oc::mouse_step(s, input(-0.6f * std::cos(3.14159265f * u), 0.0f, t));
+      clicked = clicked || out.mouse.buttons != 0 || out.mouse.wheel != 0;
+    }
+    CHECK(!clicked);
+  }
+}
+
+// ---- double click -----------------------------------------------------------
+
+namespace {
+
+// The polls on which the left button went down.
+std::vector<std::size_t> left_presses(const std::vector<oc::MouseReport> &reports) {
+  std::vector<std::size_t> out;
+  for (std::size_t i = 0; i < reports.size(); ++i) {
+    if ((reports[i].buttons & 0x01) != 0 && (i == 0 || (reports[i - 1].buttons & 0x01) == 0)) {
+      out.push_back(i);
+    }
+  }
+  return out;
+}
+
+// A left click from rest at t = 0: pushed forward over 30 ms and held until
+// t = 130, past the nudge time. Returns the next free time.
+int first_click(oc::MouseState &s, std::vector<oc::MouseReport> &reports) {
+  oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+  move_stick(s, reports, 0.0f, 0.0f, 0.0f, FORWARD_Y * 0.9f, 0, 30);
+  return hold_stick(s, reports, 0.0f, FORWARD_Y * 0.9f, 40, 100);
+}
+
+} // namespace
+
+TEST(control_double_click_gives_two_presses_and_never_moves_the_cursor) {
+  oc::MouseState s;
+  std::vector<oc::MouseReport> reports;
+  int t = first_click(s, reports);
+  // Back toward center, and out again before the stick has come to rest.
+  t = move_stick(s, reports, 0.0f, FORWARD_Y * 0.9f, 0.0f, FORWARD_Y * 0.1f, t - 10, t + 30);
+  t = move_stick(s, reports, 0.0f, FORWARD_Y * 0.1f, 0.0f, FORWARD_Y * 0.9f, t - 10, t + 20);
+  t = hold_stick(s, reports, 0.0f, FORWARD_Y * 0.9f, t, 100);
+  t = move_stick(s, reports, 0.0f, FORWARD_Y * 0.9f, 0.0f, 0.0f, t - 10, t + 30);
+  hold_stick(s, reports, 0.0f, 0.0f, t, 200);
+
+  const auto presses = left_presses(reports);
+  CHECK_EQ(presses.size(), size_t{2});
+  if (presses.size() == 2) {
+    // Well inside the 500 ms a host allows between the clicks of a double-click.
+    CHECK((presses[1] - presses[0]) * 10 <= 300);
+  }
+  for (const auto &r : reports) {
+    CHECK_EQ(r.dx, 0);
+    CHECK_EQ(r.dy, 0);
+    CHECK_EQ(r.wheel, 0);
+    CHECK_EQ(r.buttons & 0x02, 0);
+  }
+  CHECK(s.nudge == NudgeDirection::NONE);
+}
+
+TEST(control_double_click_survives_the_overshoot_between_the_clicks) {
+  // The stick springs back through center to 0.25 on the other side, and the
+  // second push starts from there. The overshoot is within the reversal
+  // look-back of the second push, which must still click (REPEAT_NUDGE_WINDOW).
+  oc::MouseState s;
+  std::vector<oc::MouseReport> reports;
+  int t = first_click(s, reports);
+  t = move_stick(s, reports, 0.0f, FORWARD_Y * 0.9f, 0.0f, -FORWARD_Y * 0.25f, t - 10, t + 40);
+  t = move_stick(s, reports, 0.0f, -FORWARD_Y * 0.25f, 0.0f, FORWARD_Y * 0.9f, t - 10, t + 40);
+  t = hold_stick(s, reports, 0.0f, FORWARD_Y * 0.9f, t, 100);
+  t = move_stick(s, reports, 0.0f, FORWARD_Y * 0.9f, 0.0f, 0.0f, t - 10, t + 30);
+  hold_stick(s, reports, 0.0f, 0.0f, t, 200);
+
+  const auto presses = left_presses(reports);
+  CHECK_EQ(presses.size(), size_t{2});
+  for (const auto &r : reports) {
+    CHECK_EQ(r.wheel, 0); // the overshoot itself is not a scroll nudge
+    CHECK_EQ(r.buttons & 0x02, 0);
+  }
+  // Known limit: the overshoot crosses center, where the stick reads as at
+  // rest, so the cursor is given back and the overshoot moves it a few counts
+  // between the two presses (its rise is withheld, then sent when it turns out
+  // not to be a nudge). Whether such movement should be sent or dropped is
+  // issue #108. This only pins how much it is today.
+  if (presses.size() == 2) {
+    int net_dy = 0;
+    for (std::size_t i = presses[0]; i < presses[1]; ++i) {
+      CHECK_EQ(reports[i].dx, 0);
+      net_dy += reports[i].dy;
+    }
+    CHECK(std::abs(net_dy) <= 3);
+  }
+}
+
+namespace {
+
+// As calibrated_input(), with the low enter threshold a calibration can set
+// for someone whose nudges are small.
+oc::StepInput low_threshold_input(float x, float y, int ms) {
+  oc::StepInput in = calibrated_input(x, y, ms);
+  in.settings.nudge_distance_threshold = 0.15f;
+  return in;
+}
+
+// Feeds forward deflections (negative is back), one per poll from `t`, with
+// the low threshold. Returns the next free time.
+int play_forward(oc::MouseState &s, std::vector<oc::MouseReport> &reports,
+                 std::initializer_list<float> deflections, int t) {
+  for (const float f : deflections) {
+    reports.push_back(oc::mouse_step(s, low_threshold_input(0.0f, FORWARD_Y * f, t)).mouse);
+    t += 10;
+  }
+  return t;
+}
+
+// A left click with the low threshold, released at t = 150 into an overshoot
+// of 0.32 on the other side that then comes back to center.
+int low_threshold_click_and_overshoot(oc::MouseState &s, std::vector<oc::MouseReport> &reports) {
+  oc::mouse_step(s, low_threshold_input(0.0f, 0.0f, 0));
+  int t = play_forward(s, reports, {0.3f, 0.6f, 0.9f}, 10);
+  for (; t <= 130; t += 10) {
+    reports.push_back(oc::mouse_step(s, low_threshold_input(0.0f, FORWARD_Y * 0.9f, t)).mouse);
+  }
+  return play_forward(s, reports, {0.5f, 0.1f, -0.32f, -0.15f, 0.0f}, t);
+}
+
+} // namespace
+
+TEST(control_spring_bounce_after_a_click_is_not_a_second_click_with_a_low_threshold) {
+  // The spring's second bounce comes back to the side of the click and rises
+  // by more than the enter threshold, but stays smaller than the overshoot
+  // before it: not a repeat of the click.
+  oc::MouseState s;
+  std::vector<oc::MouseReport> reports;
+  int t = low_threshold_click_and_overshoot(s, reports);
+  t = play_forward(s, reports, {0.12f, 0.2f, 0.17f, 0.05f}, t);
+  play_forward(s, reports, {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}, t);
+  CHECK_EQ(left_presses(reports).size(), size_t{1});
+  for (const auto &r : reports) {
+    CHECK_EQ(r.wheel, 0);
+    CHECK_EQ(r.buttons & 0x02, 0);
+  }
+}
+
+TEST(control_second_push_past_the_overshoot_clicks_with_a_low_threshold) {
+  // Same click and overshoot, then a real second push: it crosses the enter
+  // threshold while still short of the overshoot, waits, and clicks once past it.
+  oc::MouseState s;
+  std::vector<oc::MouseReport> reports;
+  int t = low_threshold_click_and_overshoot(s, reports);
+  t = play_forward(s, reports, {0.2f, 0.5f, 0.8f, 0.9f}, t);
+  for (int i = 0; i < 10; ++i, t += 10) {
+    reports.push_back(oc::mouse_step(s, low_threshold_input(0.0f, FORWARD_Y * 0.9f, t)).mouse);
+  }
+  CHECK_EQ(left_presses(reports).size(), size_t{2});
+  for (const auto &r : reports) {
+    CHECK_EQ(r.wheel, 0);
+  }
+}
+
+TEST(control_nudge_ignores_a_steady_swing_with_a_low_threshold) {
+  // A swing from one side to the other crosses a low enter threshold several
+  // times over. Once its first part is refused as a reversal, the rest of the
+  // same rise is refused too.
+  oc::MouseState s;
+  auto in = [](float x, int t) {
+    oc::StepInput i = calibrated_input(x, 0.0f, t);
+    i.settings.nudge_distance_threshold = 0.25f;
+    return i;
+  };
+  int t = 0;
+  for (; t <= 600; t += 10) { // out to the left, slowly
+    oc::mouse_step(s, in(-0.9f * static_cast<float>(t) / 600.0f, t));
+  }
+  for (int k = 0; k < 20; ++k, t += 10) {
+    oc::mouse_step(s, in(-0.9f, t));
+  }
+  bool clicked = false;
+  for (int k = 1; k <= 50; ++k, t += 10) { // 0.09 a poll to the right, then held
+    const float x = std::fmin(0.9f, -0.9f + 0.09f * static_cast<float>(k));
+    const auto out = oc::mouse_step(s, in(x, t));
+    clicked = clicked || out.mouse.buttons != 0 || out.mouse.wheel != 0;
+  }
+  CHECK(!clicked);
+}
+
+TEST(control_nudge_clicks_after_a_dip_in_the_same_direction) {
+  // Held part way out, eased in and pushed on along the same line: the samples
+  // from before the dip are farther out than where the rise starts, but they
+  // point the same way (REVERSAL_MIN_ANGLE_COS), so this is not a reversal.
+  oc::MouseState s;
+  oc::mouse_step(s, calibrated_input(0.0f, 0.0f, 0));
+  int t = ease_to(s, 0.3f, FORWARD_Y * 0.3f, 0);
+  std::vector<oc::MouseReport> reports;
+  t = hold_stick(s, reports, 0.3f, FORWARD_Y * 0.3f, t, 100);
+  const float pts[][2] = {{0.1f, 0.1f}, {0.35f, 0.4f}, {0.55f, 0.6f}, {0.55f, 0.6f}};
+  for (const float *p : pts) {
+    reports.push_back(oc::mouse_step(s, calibrated_input(p[0], FORWARD_Y * p[1], t)).mouse);
+    t += 10;
+  }
+  CHECK_EQ(left_presses(reports).size(), size_t{1});
+}
+
+TEST(control_reversal_into_the_last_click_direction_is_refused_after_the_repeat_window) {
+  oc::MouseState s;
+  std::vector<oc::MouseReport> reports;
+  int t = first_click(s, reports);
+  t = move_stick(s, reports, 0.0f, FORWARD_Y * 0.9f, 0.0f, 0.0f, t - 10, t + 30);
+  const int rest_ms = static_cast<int>(oc::REPEAT_NUDGE_WINDOW.count()) + 100;
+  t = hold_stick(s, reports, 0.0f, 0.0f, t, rest_ms);
+  CHECK_EQ(left_presses(reports).size(), size_t{1});
+  // Moving the cursor down, then a quick change to up: a reversal, not a click.
+  reports.clear();
+  t = move_stick(s, reports, 0.0f, 0.0f, 0.0f, -FORWARD_Y * 0.6f, t - 10, t + 390);
+  t = hold_stick(s, reports, 0.0f, -FORWARD_Y * 0.6f, t, 100);
+  t = move_stick(s, reports, 0.0f, -FORWARD_Y * 0.6f, 0.0f, FORWARD_Y * 0.6f, t - 10, t + 50);
+  hold_stick(s, reports, 0.0f, FORWARD_Y * 0.6f, t, 300);
+  CHECK(!any_click_or_wheel(reports));
+}
+
+// ---- a held click that does not move never moves the cursor -----------------
+
+TEST(control_left_click_held_still_never_moves_the_cursor_however_long) {
+  // A long, still hold is how the host's click lock is engaged (Windows
+  // ClickLock, 200 ms to 2.2 s), so it must not move the cursor: part way out,
+  // at the end of travel, or on a diagonal.
+  const float holds[][2] = {{0.0f, 0.9f}, {0.0f, 1.0f}, {0.6f, 0.8f}};
+  for (const float *h : holds) {
+    oc::MouseState s = fresh_mouse();
+    enter_nudge(s, h[0], FORWARD_Y * h[1]);
+    CHECK(s.nudge == NudgeDirection::FORWARD);
+    for (int t = 110; t <= 3000; t += 10) {
+      const auto out = oc::mouse_step(s, input(h[0], FORWARD_Y * h[1], t));
+      CHECK_EQ(out.mouse.buttons, 0x01);
+      CHECK_EQ(out.mouse.dx, 0);
+      CHECK_EQ(out.mouse.dy, 0);
+    }
+    // Let go: still no movement on the way back.
+    int t = 3010;
+    for (const float m : {0.5f, 0.2f, 0.0f, 0.0f}) {
+      const auto out = oc::mouse_step(s, input(h[0] * m, FORWARD_Y * h[1] * m, t));
+      CHECK_EQ(out.mouse.buttons, 0);
+      CHECK_EQ(out.mouse.dx, 0);
+      CHECK_EQ(out.mouse.dy, 0);
+      t += 10;
+    }
   }
 }
