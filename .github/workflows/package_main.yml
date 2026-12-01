@@ -100,7 +100,7 @@ jobs:
         retention-days: 7
 
     - name: Attach files to release
-      uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+      uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
       if: ${{ github.event.release && github.event.action == 'published' }}
       # Artifacts attached to the build / release. Add e.g.
       # littlefs-flash_args here if a filesystem image is ever added to
@@ -211,7 +211,7 @@ jobs:
           path: _site
 
       - name: Attach versioned images and feed to the release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ github.event.release.tag_name }}
           files: |
