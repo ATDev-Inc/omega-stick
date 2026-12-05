@@ -16,15 +16,19 @@
 // With --release-id, the release's databaseId must equal it (the release run
 // that started this deploy is for that release, not one recreated later).
 //
-// Optionally the site also carries the previous full release, so the
-// first-flash page can install it and link the console from that same release
-// (recovery from a bad release must not depend on the bad release's console):
-//   [--previous-tag v0.1.1 --previous-tree <checkout of that tag> \
-//    --previous-firmware <dir> --previous-release previous.json]
+// Optionally the site also carries the previous full release as a small site
+// of its own, so a bad latest release can be recovered from without it:
+//   [--previous-tag v0.1.1 --previous-tree <checkout of that tag> //    --previous-firmware <dir> --previous-release previous.json]
 // All four or none. The previous release gets the same checks as the main one,
-// and its version must be lower than --tag. It is laid out as
-// previous/console/index.html (no service worker: only the console at
-// console/ registers one) and previous/firmware/ with the same five files.
+// and its version must be lower than --tag. It is laid out under
+// previous/<tag>/ (the tag is in the path, so an open tab can never get a
+// different version behind the same URL) as that tag's own index.html,
+// flash.html, site.css, console/index.html and the five firmware files, never
+// its service worker (only the console at console/ registers one). The one
+// fixed path is previous/latest.json, a byte copy of that release's
+// firmware/latest.json: the latest first-flash page reads it to link
+// previous/<tag>/flash.html. That older page installs its own image and links
+// its own console, with relative paths, for every tag.
 //
 // Nothing is written to --out unless every check passes. Files are copied byte
 // for byte, never rewritten.
@@ -211,10 +215,10 @@ export function checkFirmware(files, release, tag) {
 
 // Returns the copy plan: [{ src, dest }] with absolute src paths, plus the
 // optional files this tree lacks. `exists` is injectable for tests.
-export function planTree(treeDir, exists = existsSync) {
+export function planTree(treeDir, exists = existsSync, files = TREE_FILES) {
   const copies = [];
   const missingOptional = [];
-  for (const f of TREE_FILES) {
+  for (const f of files) {
     const src = join(treeDir, ...f.src.split("/"));
     if (exists(src)) {
       copies.push({ src, dest: f.dest });
@@ -252,8 +256,9 @@ export function parseArgs(argv) {
 
 const PREVIOUS_ARGS = ["previous-tag", "previous-tree", "previous-firmware", "previous-release"];
 
-// The one file the previous release's console page needs from its tree.
-const PREVIOUS_CONSOLE_SRC = "components/omega_calibration/web/calibration_console.html";
+// The previous release's site is its tree's pages and console, not its service
+// worker.
+const PREVIOUS_TREE_FILES = TREE_FILES.filter((f) => f.dest !== "console/sw.js");
 
 function readFirmwareDir(dir, names) {
   const files = new Map();
@@ -296,11 +301,8 @@ export function run(args) {
     if (compareVersions(ptag.slice(1), version) >= 0) {
       throw new Error(`the previous release ${ptag} must be older than ${args.tag}`);
     }
-    const consoleSrc = join(args["previous-tree"], ...PREVIOUS_CONSOLE_SRC.split("/"));
-    if (!existsSync(consoleSrc)) {
-      throw new Error(`previous source tree is missing ${PREVIOUS_CONSOLE_SRC}`);
-    }
-    prev = { version: ptag.slice(1), files: pfiles, consoleSrc };
+    const pplan = planTree(args["previous-tree"], existsSync, PREVIOUS_TREE_FILES);
+    prev = { tag: ptag, version: ptag.slice(1), files: pfiles, plan: pplan };
   }
   checkOut(args.out);
 
@@ -317,10 +319,12 @@ export function run(args) {
   for (const c of plan.copies) put(c.dest, readFileSync(c.src));
   for (const name of firmwareFileNames(version)) put(`firmware/${name}`, files.get(name));
   if (prev) {
-    put("previous/console/index.html", readFileSync(prev.consoleSrc));
+    const base = `previous/${prev.tag}`;
+    for (const c of prev.plan.copies) put(`${base}/${c.dest}`, readFileSync(c.src));
     for (const name of firmwareFileNames(prev.version)) {
-      put(`previous/firmware/${name}`, prev.files.get(name));
+      put(`${base}/firmware/${name}`, prev.files.get(name));
     }
+    put("previous/latest.json", prev.files.get("latest.json"));
   }
   return {
     version,

@@ -395,18 +395,27 @@ async function withPrevious(opts, fn) {
   });
 }
 
-test("previous release: its console and firmware go under previous/, byte for byte", async () => {
+test("previous release: its own small site goes under previous/<tag>/, byte for byte", async () => {
   const m = await import(asmUrl);
   await withPrevious({}, (fx) => {
+    // Even a tree that has a service worker must not publish it for previous.
+    fs.writeFileSync(path.join(fx.prev.tree, "site", "console-sw.js"), "// sw");
     const res = m.run(fx.args);
     const out = fx.args.out;
+    const base = path.join(out, "previous", "v0.1.1");
     assert.equal(res.previousVersion, "0.1.1");
-    assert.deepEqual(
-      fs.readFileSync(path.join(out, "previous", "console", "index.html")),
-      fs.readFileSync(
-        path.join(fx.prev.tree, "components", "omega_calibration", "web", "calibration_console.html")
-      )
-    );
+    for (const [src, dest] of [
+      ["site/index.html", "index.html"],
+      ["site/flash.html", "flash.html"],
+      ["site/site.css", "site.css"],
+      ["components/omega_calibration/web/calibration_console.html", "console/index.html"],
+    ]) {
+      assert.deepEqual(
+        fs.readFileSync(path.join(base, ...dest.split("/"))),
+        fs.readFileSync(path.join(fx.prev.tree, ...src.split("/"))),
+        dest
+      );
+    }
     for (const name of [
       "latest.json",
       "manifest.json",
@@ -415,18 +424,32 @@ test("previous release: its console and firmware go under previous/, byte for by
       "omega_stick-0.1.1-full.bin",
     ]) {
       assert.deepEqual(
-        fs.readFileSync(path.join(out, "previous", "firmware", name)),
+        fs.readFileSync(path.join(base, "firmware", name)),
         fs.readFileSync(path.join(fx.prev.fw, name)),
         name
       );
     }
+    // The one fixed path is a byte copy of the previous release's feed.
+    assert.deepEqual(
+      fs.readFileSync(path.join(out, "previous", "latest.json")),
+      fs.readFileSync(path.join(fx.prev.fw, "latest.json"))
+    );
     // Only the console at console/ may register the service worker.
-    assert.equal(fs.existsSync(path.join(out, "previous", "console", "sw.js")), false);
-    assert.equal(fs.existsSync(path.join(out, "previous", "sw.js")), false);
-    // The main release is laid out exactly as without a previous one.
+    const all = res.written.map((w) => w.path);
+    assert.equal(all.some((p) => p.startsWith("previous/") && p.endsWith("sw.js")), false);
     assert.equal(fs.existsSync(path.join(out, "console", "sw.js")), true);
-    assert.equal(res.written.length, 11 + 6);
-    assert.equal(res.written.filter((w) => w.path.startsWith("previous/")).length, 6);
+    assert.equal(all.filter((p) => p.startsWith("previous/")).length, 4 + 5 + 1);
+    assert.equal(all.length, 11 + 10);
+  });
+});
+
+test("previous release: a legacy-style tree without console-sw.js works", async () => {
+  const m = await import(asmUrl);
+  await withPrevious({}, (fx) => {
+    assert.equal(fs.existsSync(path.join(fx.prev.tree, "site", "console-sw.js")), false);
+    const res = m.run(fx.args);
+    assert.equal(res.previousVersion, "0.1.1");
+    assert.equal(fs.existsSync(path.join(fx.args.out, "previous", "v0.1.1", "flash.html")), true);
   });
 });
 
@@ -476,7 +499,7 @@ test("previous release: a pre-release, a missing console and a missing file are 
   });
   await withPrevious({}, async (fx) => {
     fs.rmSync(path.join(fx.prev.tree, "components"), { recursive: true });
-    await refuses(fx, /previous source tree is missing/);
+    await refuses(fx, /source tree is missing components/);
   });
   await withPrevious({}, async (fx) => {
     fs.rmSync(path.join(fx.prev.fw, "latest.json"));
