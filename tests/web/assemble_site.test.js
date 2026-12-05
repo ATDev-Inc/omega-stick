@@ -174,6 +174,30 @@ test("a tagName mismatch is refused", async () => {
   });
 });
 
+test("--release-id: a matching id passes, a different or missing one is refused", async () => {
+  const m = await import(asmUrl);
+  await withFixture({}, async (fx) => {
+    fx.writeRelease({ databaseId: 42 });
+    fx.args["release-id"] = "42";
+    m.run(fx.args);
+  });
+  await withFixture({}, async (fx) => {
+    fx.writeRelease({ databaseId: 43 });
+    fx.args["release-id"] = "42";
+    await refuses(fx, /not the one that started this run/);
+  });
+  await withFixture({}, async (fx) => {
+    fx.writeRelease({ databaseId: 42 });
+    fx.args["release-id"] = "abc";
+    await refuses(fx, /--release-id must be a number/);
+  });
+  await withFixture({}, async (fx) => {
+    fx.writeRelease(); // no databaseId in the JSON
+    fx.args["release-id"] = "42";
+    await refuses(fx, /not the one that started this run/);
+  });
+});
+
 test("a bad tag format is refused", async () => {
   const m = await import(asmUrl);
   for (const tag of ["0.2.0", "v0.2", "v0.2.0-rc1", "v0.2.0 ", "vx.y.z"]) {

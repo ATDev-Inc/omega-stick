@@ -292,13 +292,19 @@ The "Redeploy Pages site" workflow
 ([pages_redeploy.yml](../.github/workflows/pages_redeploy.yml)) runs the same
 action by hand for any full release (see
 [Pulling a bad release](#pulling-a-bad-release)). On pull requests that touch
-the action or the two scripts it also rebuilds the sites of `v0.1.0` and
-`v0.1.1` without deploying (`rehearse-existing`, not a required check).
-Every job that deploys holds the `pages` concurrency group from the release
-check through deployment, so deploys land in the order they were started, and a
-release marked pre-release or deleted in the meantime fails the check instead
-of being put back. GitHub cancels an older deploy still waiting when a newer one
-is queued, so the most recently requested deploy wins.
+the action or the two scripts it also rebuilds the sites of the oldest and the
+newest full release without deploying (`pick-releases` and `rehearse-existing`,
+not a required check): the oldest proves an old layout still rebuilds, the
+newest proves the current one.
+Every job that deploys holds the `pages` concurrency group (`queue: max`) from
+the release check through deployment. Deploys run one at a time in the order
+they entered the group, and a waiting deploy keeps its place: none cancels
+another. The release workflow's deploy only enters the group after its `feed`
+job finishes, which can be well after the release was published. Each deploy
+re-checks its release when its turn comes, and a release marked pre-release or
+deleted in the meantime (or deleted and recreated) fails the check instead of
+being put back. The release workflow also passes the id of the release that
+started it, and its upload steps check that the release still exists.
 
 After one visit with internet, the hosted console also opens with no internet:
 `/console/sw.js` keeps a copy of the console page. It is network first, so
@@ -582,10 +588,12 @@ line.
 
 1. **Make the bad release ineligible.** On GitHub, open the repository's
    Releases page, click the pencil (Edit) on the bad release, tick "Set as a
-   pre-release" and click "Update release". (Deleting the release also works.)
-   Do this first: the deploy jobs refuse a pre-release or a deleted release, so
-   no queued or re-run deploy can put the bad release back on Pages while you
-   fix it. Command line alternative:
+   pre-release" and click "Update release". Keep it a pre-release and do not
+   delete it: re-running the release's original workflow run can recreate a
+   deleted release from its tag, with the same firmware.
+   Do this first: the deploy jobs refuse a pre-release, so no queued or re-run
+   deploy can put the bad release back on Pages while you fix it. Command line
+   alternative:
    `gh release edit vX.Y.Z --prerelease`.
 2. **Put the previous release back.** On GitHub open Actions, choose "Redeploy
    Pages site" in the left list, click "Run workflow", type the previous full

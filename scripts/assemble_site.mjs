@@ -9,9 +9,12 @@
 //
 //   node scripts/assemble_site.mjs \
 //     --tree <checkout of the tag> --firmware <dir with the release files> \
-//     --release release.json --tag v0.2.0 --out site-out
+//     --release release.json --tag v0.2.0 --out site-out [--release-id 123]
 //
-// release.json is `gh release view TAG --json tagName,isDraft,isPrerelease,assets`.
+// release.json is
+// `gh release view TAG --json tagName,databaseId,isDraft,isPrerelease,assets`.
+// With --release-id, the release's databaseId must equal it (the release run
+// that started this deploy is for that release, not one recreated later).
 // Nothing is written to --out unless every check passes. Files are copied byte
 // for byte, never rewritten.
 
@@ -52,7 +55,11 @@ export function checkTag(tag) {
 // A queued deploy must not be able to restore a withdrawn release: a release
 // that was turned back into a draft or a pre-release is refused here, so only
 // a full, published release can ever reach the Pages site.
-export function checkRelease(release, tag) {
+//
+// releaseId (optional) is the id of the release that started this run: when
+// given, the release found for the tag must be that same one, so a release
+// that was deleted and recreated from its tag is refused.
+export function checkRelease(release, tag, releaseId) {
   if (!release || typeof release !== "object") throw new Error("release JSON is not an object");
   if (release.tagName !== tag) {
     throw new Error(`release JSON is for '${release.tagName}', not '${tag}'`);
@@ -62,6 +69,17 @@ export function checkRelease(release, tag) {
   }
   if (release.isPrerelease !== false) {
     throw new Error(`${tag} is a pre-release: only a full release can go on the Pages site`);
+  }
+  if (releaseId !== undefined) {
+    if (!/^[0-9]+$/.test(String(releaseId))) {
+      throw new Error(`--release-id must be a number, got '${releaseId}'`);
+    }
+    if (String(release.databaseId) !== String(releaseId)) {
+      throw new Error(
+        `the release for ${tag} (id ${release.databaseId}) is not the one that started this run ` +
+          `(id ${releaseId}); it may have been deleted and recreated`
+      );
+    }
   }
 }
 
@@ -233,7 +251,7 @@ export function run(args) {
   } catch (e) {
     throw new Error(`cannot read release JSON ${args.release}: ${e.message}`);
   }
-  checkRelease(release, args.tag);
+  checkRelease(release, args.tag, args["release-id"]);
   const version = args.tag.slice(1);
   const files = readFirmwareDir(args.firmware, firmwareFileNames(version));
   checkFirmware(files, release, args.tag);

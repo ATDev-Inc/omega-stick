@@ -40,9 +40,14 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.site.outputs.page_url }}
-    # Same group as the pages job in package_main.yml, so the two never overlap.
+    # Same group as the pages job in package_main.yml, so the two never
+    # overlap. Deploys run one at a time in the order they entered the group;
+    # queue: max keeps up to 100 waiting (first in first out), so a waiting
+    # redeploy is never cancelled by a later one. Each deploy re-checks its
+    # release when its turn comes.
     concurrency:
       group: pages
+      queue: max
       cancel-in-progress: false
     steps:
       - name: Checkout repo
@@ -74,19 +79,50 @@ jobs:
           tag: ${{ inputs.tag }}
           deploy: 'false'
 
-  # Both releases predate site/console-sw.js, so they prove the action can
-  # still rebuild an old release. Pull requests from forks only get a read
-  # token, which is enough: nothing here deploys or writes.
+  # Picks the oldest and the newest full release, so the list follows the
+  # repository instead of two fixed tags (a bad release is marked pre-release
+  # and drops out). Tags reach the script only through env.
+  pick-releases:
+    name: Pick releases to rebuild
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tags: ${{ steps.pick.outputs.tags }}
+    steps:
+      - name: Pick the oldest and the newest full release
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          tags="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+              --json tagName \
+            | jq -c '[.[].tagName | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))]
+                | sort_by(ltrimstr("v") | split(".") | map(tonumber))
+                | if length == 0 then []
+                  elif .[0] == .[-1] then [.[0]]
+                  else [.[0], .[-1]] end')"
+          echo "Rehearsing: ${tags}"
+          echo "tags=${tags}" >> "${GITHUB_OUTPUT}"
+
+  # The oldest full release proves an old layout still rebuilds (v0.1.0 and
+  # v0.1.1 predate site/console-sw.js); the newest proves the current one.
+  # Pull requests from forks only get a read token, which is enough: nothing
+  # here deploys or writes.
   rehearse-existing:
     name: Rebuild ${{ matrix.tag }} without deploying
-    if: ${{ github.event_name == 'pull_request' }}
+    needs: pick-releases
+    if: ${{ github.event_name == 'pull_request' && needs.pick-releases.outputs.tags != '[]' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        tag: [v0.1.0, v0.1.1]
+        tag: ${{ fromJSON(needs.pick-releases.outputs.tags) }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

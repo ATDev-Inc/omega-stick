@@ -110,9 +110,10 @@ release's tag with the `deploy-site` composite action
 site") is run by hand to put an earlier full release back on Pages (see
 [Pulling a bad release](docs/firmware-updates.md#pulling-a-bad-release)). On
 pull requests that touch the deploy action or the two scripts it also runs
-`rehearse-existing`, which rebuilds the sites of `v0.1.0` and `v0.1.1` without
-deploying; that job is not a required check. Every job that deploys holds the
-`pages` concurrency group. Pages is already enabled for this repository, with the `github-pages`
+`rehearse-existing`, which rebuilds the sites of the oldest and the newest full
+release without deploying; that job is not a required check. Every job that
+deploys holds the `pages` concurrency group (`queue: max`): deploys run one at
+a time in the order they entered it, and none cancels another. Pages is already enabled for this repository, with the `github-pages`
 environment allowing `main` and `v*` tags, so do not change those settings.
 
 Build, static analysis, and host tests should all pass. Prefer an inline

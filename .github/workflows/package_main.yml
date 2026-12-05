@@ -99,6 +99,18 @@ jobs:
           build/esptool_version.txt
         retention-days: 7
 
+    # The upload actions look the release up by tag and create a new full
+    # release when it is gone, so a re-run of an old release run would bring
+    # back a deleted (withdrawn) release with its firmware. A deleted release
+    # is a 404 here and stops the job before anything is uploaded.
+    - name: Check the release still exists
+      if: ${{ github.event.release && github.event.action == 'published' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_ID: ${{ github.event.release.id }}
+      run: gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq .tag_name
+
     - name: Attach files to release
       uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
       if: ${{ github.event.release && github.event.action == 'published' }}
@@ -137,6 +149,14 @@ jobs:
       contents: write
       actions: read
     steps:
+      - name: Check the release still exists
+        if: ${{ github.event_name == 'release' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq .tag_name
+
       - uses: esp-cpp/esp-packaged-programmer-action@deaf7f2b035e8a1bc6d11ca8d7f7460f62ea13d9 # v1.1.0
         with:
           zipfile-id: ${{ needs.build.outputs.zipfile-id }}
@@ -199,6 +219,14 @@ jobs:
           ls -l _feed
           (cd _feed && sha256sum -c SHA256SUMS)
 
+      - name: Check the release still exists
+        if: ${{ github.event_name == 'release' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq .tag_name
+
       - name: Attach versioned images and feed to the release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
@@ -213,12 +241,13 @@ jobs:
   # tag's source tree and the files attached to the release, the same path the
   # "Redeploy Pages site" workflow uses to put an earlier release back.
   #
-  # The pages lock is held from release selection through deployment, so
-  # deploys land in the order they took the lock. The action checks the
-  # release is still a full release when it runs: one withdrawn in the
-  # meantime (marked pre-release or deleted) fails that check instead of
-  # being restored. GitHub cancels an older pending job when a newer one is
-  # queued in the same group, so the most recently requested deploy wins.
+  # Deploys run one at a time, in the order they entered the pages group
+  # (queue: max keeps up to 100 waiting, first in first out, so a waiting
+  # deploy keeps its place and none cancels another). This job only enters
+  # the group after feed finishes, which can be well after the release was
+  # published. Each deploy re-checks its release when its turn comes: one
+  # withdrawn in the meantime (marked pre-release or deleted, or deleted and
+  # recreated) fails that check instead of being restored.
   pages:
     name: Deploy to GitHub Pages
     needs: feed
@@ -233,6 +262,7 @@ jobs:
       url: ${{ steps.site.outputs.page_url }}
     concurrency:
       group: pages
+      queue: max
       cancel-in-progress: false
     steps:
       - name: Checkout repo
@@ -245,3 +275,4 @@ jobs:
         uses: ./.github/actions/deploy-site
         with:
           tag: ${{ github.event.release.tag_name }}
+          release_id: ${{ github.event.release.id }}
