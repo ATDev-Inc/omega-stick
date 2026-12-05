@@ -20,6 +20,14 @@
 // (default 720, the 600 s max-age plus margin) has passed. Exit 0 when the
 // live site matches, 1 when it does not or the arguments are bad.
 // .nojekyll is not checked (Pages does not serve it).
+//
+// Every index.html also gets a directory target ("/" and "console/"), which
+// must serve the same bytes: that is the URL users and the stick open. Once
+// every target has matched, one more pass fetches them all again, and only a
+// pass where all of them match counts, so matches from different moments
+// cannot combine. No request outlives the deadline (headers and body both),
+// a request is also capped at 60 s, and a pass that ends after the deadline
+// fails even if it matched. The script runs under the shared `pages` lock.
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -85,27 +93,58 @@ export function expectedSite(siteDir) {
     .filter((p) => !NOT_SERVED.includes("/" + p))
     .sort();
   if (present.length === 0) throw new Error(`--site ${siteDir} has no files`);
-  const files = present.map((path) => {
+  const files = [];
+  for (const path of present) {
     const bytes = readFileSync(join(siteDir, ...path.split("/")));
-    return { path, size: bytes.length, sha256: sha256Hex(bytes) };
-  });
+    const entry = { path, size: bytes.length, sha256: sha256Hex(bytes) };
+    files.push(entry);
+    // The directory URL of an index.html serves the same bytes. `path` is the
+    // label in reports, `url` is what is fetched ("" is the base URL itself).
+    if (basename(path) === "index.html") {
+      const dir = path.slice(0, path.length - "index.html".length);
+      files.push({ ...entry, path: dir === "" ? "/" : dir, url: dir });
+    }
+  }
   const have = new Set(present);
   const absent = TREE_FILES.filter((f) => !f.required && !have.has(f.dest)).map((f) => f.dest);
   return { files, absent };
 }
 
-// One request for one path. Never throws: a network error is a result.
-async function probe(fetchFn, base, path) {
-  const url = new URL(path, base).href;
+const REQUEST_CAP_MS = 60000;
+
+// One request for one url. Never throws: a network error or a timeout is a
+// result. The signal aborts at `limitMs`, covering the body read as well as
+// the headers; the race below covers a fetch that ignores the signal.
+async function probe(fetchFn, base, url, limitMs, timers) {
+  const href = new URL(url, base).href;
+  const ctl = new AbortController();
+  let timedOut = false;
+  let timer;
+  const expiry = new Promise((_, reject) => {
+    timer = timers.setTimeout(() => {
+      timedOut = true;
+      ctl.abort();
+      reject(new Error("timed out"));
+    }, Math.max(0, limitMs));
+  });
+  expiry.catch(() => {});
   try {
-    const res = await fetchFn(url, {
-      cache: "no-store",
-      headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
-    });
-    const bytes = Buffer.from(await res.arrayBuffer());
-    return { status: res.status, size: bytes.length, sha256: sha256Hex(bytes) };
+    const work = (async () => {
+      const res = await fetchFn(href, {
+        cache: "no-store",
+        headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
+        signal: ctl.signal,
+      });
+      const bytes = Buffer.from(await res.arrayBuffer());
+      return { status: res.status, size: bytes.length, sha256: sha256Hex(bytes) };
+    })();
+    work.catch(() => {});
+    return await Promise.race([work, expiry]);
   } catch (e) {
+    if (timedOut) return { timedOut: true };
     return { error: String((e && e.message) || e) };
+  } finally {
+    timers.clearTimeout(timer);
   }
 }
 
@@ -113,6 +152,7 @@ async function probe(fetchFn, base, path) {
 // { path, size, sha256 } for a file that must be served, or { path } for one
 // that must be absent.
 export function judge(want, live) {
+  if (live.timedOut) return { ok: false, reason: "timed out" };
   if (live.error) return { ok: false, reason: `request failed: ${live.error}` };
   if (want.sha256 === undefined) {
     if (live.status === 404) return { ok: true };
@@ -130,10 +170,14 @@ export function judge(want, live) {
 
 const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Repeats passes until every target passes or the timeout elapses; each pass
-// fetches only the targets that have not passed yet.
+// Repeats passes until the live site matches or the deadline passes. A pass
+// fetches only the targets that have not matched yet; once all have matched,
+// one confirmation pass fetches every target again, and only a pass that
+// fetched every target and matched them all succeeds. A target that fails in
+// the confirmation pass goes back to pending. A pass that ends after the
+// deadline fails, and every request is aborted at the deadline.
 //   opts: { files, absent, baseUrl, timeoutS = 720, intervalS = 30 }
-//   deps: { fetch, sleep, now, log }  (all injectable)
+//   deps: { fetch, sleep, now, log, setTimeout, clearTimeout }  (all injectable)
 // Returns { ok, passes, results } where results is one entry per target:
 // { path, want, live, ok, reason }.
 export async function verifySite(opts, deps = {}) {
@@ -141,40 +185,62 @@ export async function verifySite(opts, deps = {}) {
   const sleep = deps.sleep || defaultSleep;
   const now = deps.now || Date.now;
   const log = deps.log || (() => {});
+  const timers = {
+    setTimeout: deps.setTimeout || globalThis.setTimeout,
+    clearTimeout: deps.clearTimeout || globalThis.clearTimeout,
+  };
   const timeoutMs = (opts.timeoutS ?? 720) * 1000;
   const intervalMs = (opts.intervalS ?? 30) * 1000;
   const base = normalizeBase(opts.baseUrl);
 
   const results = [
-    ...opts.files.map((f) => ({ path: f.path, want: f, ok: false })),
-    ...opts.absent.map((p) => ({ path: p, want: { path: p }, ok: false })),
+    ...opts.files.map((f) => ({ path: f.path, url: f.url ?? f.path, want: f, ok: false })),
+    ...opts.absent.map((p) => ({ path: p, url: p, want: { path: p }, ok: false })),
   ];
   const start = now();
+  const deadline = start + timeoutMs;
   let passes = 0;
+  let confirming = false;
   for (;;) {
     passes += 1;
-    const pending = results.filter((r) => !r.ok);
+    const pending = confirming ? results : results.filter((r) => !r.ok);
+    const full = pending.length === results.length;
     await Promise.all(
       pending.map(async (r) => {
-        r.live = await probe(fetchFn, base, r.path);
+        const limit = Math.min(REQUEST_CAP_MS, deadline - now());
+        r.live = await probe(fetchFn, base, r.url, limit, timers);
         const verdict = judge(r.want, r.live);
         r.ok = verdict.ok;
         r.reason = verdict.reason;
       })
     );
     const failing = results.filter((r) => !r.ok);
-    if (failing.length === 0) {
-      log(`pass ${passes}: all ${results.length} files match`);
+    const label = confirming ? "confirmation pass (all targets)" : "pass";
+    if (now() > deadline) {
+      log(`${label} ${passes}: finished after the deadline, so the check fails`);
+      return { ok: false, passes, results };
+    }
+    if (failing.length === 0 && full) {
+      log(`${label} ${passes}: all ${results.length} files match`);
       return { ok: true, passes, results };
     }
-    log(`pass ${passes}: ${failing.length} still differ: ${failing.map((r) => r.path).join(", ")}`);
-    if (now() - start + intervalMs > timeoutMs) return { ok: false, passes, results };
+    if (failing.length === 0) {
+      // Every target has matched, but not all in one pass: confirm.
+      log(`pass ${passes}: all ${results.length} files have matched; one more full pass`);
+      confirming = true;
+      continue;
+    }
+    confirming = false;
+    log(`${label} ${passes}: ${failing.length} still differ: ${failing.map((r) => r.path).join(", ")}`);
+    // Never sleep past the deadline, and never start a pass that has no time.
+    if (now() + intervalMs >= deadline) return { ok: false, passes, results };
     await sleep(intervalMs);
   }
 }
 
 function describe(side) {
   if (!side) return "not fetched";
+  if (side.timedOut) return "timed out";
   if (side.error) return `error: ${side.error}`;
   return `status ${side.status}, size ${side.size}, sha256 ${side.sha256}`;
 }

@@ -68,9 +68,12 @@ async function fixture({ withSw = false } = {}) {
   fs.cpSync(site, live, { recursive: true });
   fs.rmSync(path.join(live, ".nojekyll"));
 
-  // Local server. `override(urlPath)` may return a status to send instead.
+  // Local server. `override(urlPath)` may return a status to send instead;
+  // `body(urlPath)` may return bytes to send with 200 instead; `stall(urlPath)`
+  // true sends headers and one byte, then never finishes. A directory URL
+  // (trailing slash) serves its index.html, as GitHub Pages does.
   const requests = [];
-  const state = { override: () => undefined };
+  const state = { override: () => undefined, body: () => undefined, stall: () => false };
   const server = http.createServer((req, res) => {
     const urlPath = decodeURIComponent(new URL(req.url, "http://x").pathname);
     requests.push({ path: urlPath, headers: req.headers });
@@ -80,7 +83,21 @@ async function fixture({ withSw = false } = {}) {
       res.end("forced");
       return;
     }
-    const file = path.join(live, ...urlPath.replace(/^\/omega-stick\//, "").split("/"));
+    if (state.stall(urlPath)) {
+      res.writeHead(200, { "Content-Length": "100000" });
+      res.write("x");
+      return;
+    }
+    const bytes = state.body(urlPath);
+    if (bytes !== undefined) {
+      res.writeHead(200);
+      res.end(bytes);
+      return;
+    }
+    let file = path.join(live, ...urlPath.replace(/^\/omega-stick\//, "").split("/"));
+    if (urlPath.endsWith("/") && fs.existsSync(file) && fs.statSync(file).isDirectory()) {
+      file = path.join(file, "index.html");
+    }
     if (fs.existsSync(file) && fs.statSync(file).isFile()) {
       res.writeHead(200);
       res.end(fs.readFileSync(file));
@@ -93,6 +110,7 @@ async function fixture({ withSw = false } = {}) {
   const base = `http://127.0.0.1:${server.address().port}/omega-stick/`;
   const fx = { root, site, live, base, requests, state, server };
   fx.cleanup = async () => {
+    server.closeAllConnections(); // a stalled response would keep close() waiting
     await new Promise((r) => server.close(r));
     fs.rmSync(root, { recursive: true, force: true });
   };
@@ -114,6 +132,9 @@ function fakeTime(onSleep = () => {}) {
   let sleeps = 0;
   return {
     now: () => t,
+    advance: (ms) => {
+      t += ms;
+    },
     sleep: async (ms) => {
       t += ms;
       sleeps += 1;
@@ -125,14 +146,17 @@ function fakeTime(onSleep = () => {}) {
   };
 }
 
-async function runVerify(fx, { baseUrl = fx.base, timeoutS = 720, intervalS = 30, time } = {}) {
+async function runVerify(
+  fx,
+  { baseUrl = fx.base, timeoutS = 720, intervalS = 30, time, fetch } = {}
+) {
   const m = await import(verUrl);
   const { files, absent } = m.expectedSite(fx.site);
   const lines = [];
   const clock = time || fakeTime();
   const outcome = await m.verifySite(
     { files, absent, baseUrl, timeoutS, intervalS },
-    { now: clock.now, sleep: clock.sleep, log: (l) => lines.push(l) }
+    { now: clock.now, sleep: clock.sleep, log: (l) => lines.push(l), ...(fetch && { fetch }) }
   );
   const reportLines = [];
   const code = m.report(outcome, (l) => reportLines.push(l));
@@ -162,7 +186,7 @@ test("requests carry the no-cache headers", async () => {
   });
 });
 
-test("a stale file that becomes correct on the third pass passes, refetching only it", async () => {
+test("a stale file that becomes correct on the third pass passes after one extra full pass", async () => {
   await withFixture({}, async (fx) => {
     const target = path.join(fx.live, "index.html");
     fs.writeFileSync(target, "<html>OLD</html>");
@@ -171,13 +195,82 @@ test("a stale file that becomes correct on the third pass passes, refetching onl
     });
     const r = await runVerify(fx, { time });
     assert.equal(r.outcome.ok, true);
-    assert.equal(r.outcome.passes, 3);
+    assert.equal(r.outcome.passes, 4); // full, targeted, targeted, confirmation
     assert.equal(r.code, 0);
-    const indexHits = fx.requests.filter((q) => q.path === "/omega-stick/index.html").length;
-    const cssHits = fx.requests.filter((q) => q.path === "/omega-stick/site.css").length;
-    assert.equal(indexHits, 3);
-    assert.equal(cssHits, 1);
-    assert.match(r.lines[0], /pass 1: 1 still differ: index\.html/);
+    const hits = (p) => fx.requests.filter((q) => q.path === p).length;
+    assert.equal(hits("/omega-stick/index.html"), 4);
+    assert.equal(hits("/omega-stick/"), 4); // the root directory URL serves the same bytes
+    assert.equal(hits("/omega-stick/site.css"), 2); // first pass and the confirmation pass
+    assert.match(r.lines[0], /pass 1: 2 still differ: index\.html, \//);
+    assert.equal(r.lines.filter((l) => /confirmation pass/.test(l)).length, 1);
+    assert.equal(r.clock.sleeps, 2);
+  });
+});
+
+test("matches from different moments do not combine: only a full matching pass passes", async () => {
+  await withFixture({}, async (fx) => {
+    const css = path.join(fx.live, "site.css");
+    const flash = path.join(fx.live, "flash.html");
+    const goodCss = fs.readFileSync(css);
+    const goodFlash = fs.readFileSync(flash);
+    fs.writeFileSync(css, "stale css");
+    const time = fakeTime((n) => {
+      if (n === 1) {
+        fs.writeFileSync(css, goodCss); // css converges ...
+        fs.writeFileSync(flash, "stale flash"); // ... as flash goes stale
+      }
+      if (n === 2) fs.writeFileSync(flash, goodFlash);
+    });
+    const r = await runVerify(fx, { time });
+    // 1 full (css stale), 2 css matches, 3 confirmation (flash stale),
+    // 4 flash matches, 5 confirmation matches. The old logic stopped at 2.
+    assert.equal(r.outcome.ok, true);
+    assert.equal(r.outcome.passes, 5);
+    assert.equal(r.clock.sleeps, 2);
+    assert.match(r.lines.join("\n"), /confirmation pass \(all targets\) 3: 1 still differ: flash\.html/);
+    assert.equal(r.lines.filter((l) => /all \d+ files match/.test(l)).length, 1);
+  });
+});
+
+test("a pass that matches only after the deadline is a failure", async () => {
+  await withFixture({}, async (fx) => {
+    const time = fakeTime();
+    const slowFetch = async (url, init) => {
+      time.advance(200000); // the clock passes the 100 s deadline during the pass
+      return globalThis.fetch(url, init);
+    };
+    const r = await runVerify(fx, { timeoutS: 100, time, fetch: slowFetch });
+    assert.equal(r.outcome.ok, false);
+    assert.equal(r.code, 1);
+    assert.match(r.lines.join("\n"), /after the deadline/);
+  });
+});
+
+test("a response that stalls its body fails at the deadline, in bounded real time", async () => {
+  await withFixture({}, async (fx) => {
+    fx.state.stall = (p) => p === "/omega-stick/site.css";
+    const m = await import(verUrl);
+    const { files, absent } = m.expectedSite(fx.site);
+    const t0 = Date.now();
+    const outcome = await m.verifySite(
+      { files, absent, baseUrl: fx.base, timeoutS: 0.3, intervalS: 0.05 },
+      {}
+    );
+    const elapsed = Date.now() - t0;
+    console.log(`stall test took ${elapsed} ms`);
+    assert.equal(outcome.ok, false);
+    assert.ok(elapsed < 3000, `took ${elapsed} ms`);
+    const css = outcome.results.find((x) => x.path === "site.css");
+    assert.equal(css.ok, false);
+    assert.equal(css.reason, "timed out");
+    assert.match(
+      (() => {
+        const out = [];
+        m.report(outcome, (l) => out.push(l));
+        return out.join("\n");
+      })(),
+      /site\.css: timed out/
+    );
   });
 });
 
@@ -194,6 +287,47 @@ test("a file that never matches fails at the timeout with expected vs live", asy
     assert.match(text, /live: {5}status 200, size 15, sha256 [0-9a-f]{64}/);
     assert.match(text, /does not match the release.*Pulling a bad release/s);
     assert.equal(r.reportLines.some((l) => /^index\.html/.test(l)), false);
+  });
+});
+
+test("the directory URLs are checked: / and console/ are probed and reported", async () => {
+  await withFixture({}, async (fx) => {
+    const r = await runVerify(fx);
+    assert.equal(r.outcome.ok, true);
+    const paths = fx.requests.map((q) => q.path);
+    assert.ok(paths.includes("/omega-stick/"));
+    assert.ok(paths.includes("/omega-stick/console/"));
+    assert.ok(paths.includes("/omega-stick/console/index.html"));
+    const text = r.reportLines.join("\n");
+    assert.match(text, /^\/ {2}\d+ {2}[0-9a-f]{64} {2}ok$/m);
+    assert.match(text, /^console\/ {2}\d+ {2}[0-9a-f]{64} {2}ok$/m);
+  });
+});
+
+test("console/ answering 404 while console/index.html is fine fails", async () => {
+  await withFixture({}, async (fx) => {
+    fx.state.override = (p) => (p === "/omega-stick/console/" ? 404 : undefined);
+    const r = await runVerify(fx, { timeoutS: 60 });
+    assert.equal(r.outcome.ok, false);
+    assert.match(r.reportLines.join("\n"), /^console\/: HTTP 404$/m);
+  });
+});
+
+test("console/ serving stale bytes while console/index.html is fine fails", async () => {
+  await withFixture({}, async (fx) => {
+    fx.state.body = (p) => (p === "/omega-stick/console/" ? Buffer.from("old console") : undefined);
+    const r = await runVerify(fx, { timeoutS: 60 });
+    assert.equal(r.outcome.ok, false);
+    assert.match(r.reportLines.join("\n"), /^console\/: content differs$/m);
+  });
+});
+
+test("the root directory URL serving stale bytes fails", async () => {
+  await withFixture({}, async (fx) => {
+    fx.state.body = (p) => (p === "/omega-stick/" ? Buffer.from("old root") : undefined);
+    const r = await runVerify(fx, { timeoutS: 60 });
+    assert.equal(r.outcome.ok, false);
+    assert.match(r.reportLines.join("\n"), /^\/: content differs$/m);
   });
 });
 
@@ -237,7 +371,7 @@ test("a 500 for one pass, then OK, passes", async () => {
     });
     const r = await runVerify(fx, { time });
     assert.equal(r.outcome.ok, true);
-    assert.equal(r.outcome.passes, 2);
+    assert.equal(r.outcome.passes, 3); // full, targeted, confirmation
   });
 });
 
@@ -315,7 +449,8 @@ test("CLI exits 0 on a match, 1 on a mismatch, and 1 with one line on bad argume
     assert.match(ok.stdout, /firmware\/latest\.json {2}\d+ {2}[0-9a-f]{64} {2}ok/);
 
     fs.writeFileSync(path.join(fx.live, "site.css"), "different");
-    const bad = await runAsync(argv(["--timeout-s", "0"]));
+    // A later --interval-s wins, so the run gives up after the first pass.
+    const bad = await runAsync(argv(["--timeout-s", "5", "--interval-s", "10"]));
     assert.equal(bad.status, 1);
     assert.match(bad.stdout, /site\.css: content differs/);
     assert.match(bad.stdout, /Pulling a bad release/);

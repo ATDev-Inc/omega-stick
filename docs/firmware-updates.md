@@ -299,10 +299,14 @@ newest proves the current one.
 After deploying, the action runs
 [scripts/verify_site.mjs](../scripts/verify_site.mjs), which fetches every file
 of the assembled site from the live URL and requires it to match byte for byte
-(and `/console/sw.js` to be absent when the tag has no service worker). Pages
-caches responses for 10 minutes, so it retries for up to 12 minutes. It runs
-under the lock below, so no other deploy can land meanwhile; a failure turns
-the run red but undoes nothing.
+(and `/console/sw.js` to be absent when the tag has no service worker). It also
+fetches the directory URL of every `index.html` (`/` and `/console/`), which
+is what users open. Pages caches responses for 10 minutes, so it retries for
+up to 12 minutes; once everything has matched it makes one more full pass, and
+only a pass where every target matches counts. No request outlives the
+deadline, and a pass that ends after it fails. It runs under the lock below, so
+no other deploy can land meanwhile; a failure turns the run red but undoes
+nothing.
 Every job that deploys holds the `pages` concurrency group (`queue: max`) from
 the release check through deployment. Deploys run one at a time in the order
 they entered the group, and a waiting deploy keeps its place: none cancels
