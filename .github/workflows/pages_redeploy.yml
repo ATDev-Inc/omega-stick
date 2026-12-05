@@ -24,6 +24,7 @@ on:
       - '.github/workflows/pages_redeploy.yml'
       - 'scripts/assemble_site.mjs'
       - 'scripts/release_feed.mjs'
+      - 'scripts/verify_site.mjs'
 
 permissions:
   contents: read

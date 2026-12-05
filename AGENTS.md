@@ -51,7 +51,8 @@ They check [omega_protocol.js](components/omega_calibration/web/omega_protocol.j
 against the C++ side, including `tests/protocol/golden_frames.json`, which the
 host tests generate, and cover the console's firmware-update logic and the
 release feed written by [scripts/release_feed.mjs](scripts/release_feed.mjs),
-and the site built by [scripts/assemble_site.mjs](scripts/assemble_site.mjs)
+the site built by [scripts/assemble_site.mjs](scripts/assemble_site.mjs),
+and the live-site check in [scripts/verify_site.mjs](scripts/verify_site.mjs)
 (see [tests/web/README.md](tests/web/README.md)). After an intentional protocol change, regenerate it with
 `OMEGA_WRITE_GOLDEN=1 build-host/omega_host_tests`, review the diff, then run
 `node scripts/fuzz_seeds.mjs` to refresh the fuzz seeds and commit both (the
@@ -140,6 +141,7 @@ components/omega_control/     pure, host-tested control-loop logic (nudge clicks
 site/                         GitHub Pages landing page, first-flash page (ESP Web Tools) and console service worker, published by package_main.yml
 scripts/                      release_feed.mjs: builds latest.json, manifest.json and SHA256SUMS for the Pages site;
                               assemble_site.mjs: builds the Pages site for a release tag from its source tree and attached files;
+                              verify_site.mjs: after a deploy, checks the live Pages site against the built one;
                               fuzz_seeds.mjs: regenerates the golden-derived fuzz seeds
 tests/host/                   desktop unit tests against the real espp code (stubs only for the OTA headers)
 tests/web/, tests/protocol/   Node tests for the console, and the golden frames shared with the host tests

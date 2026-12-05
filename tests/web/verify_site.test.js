@@ -1,0 +1,336 @@
+"use strict";
+// Tests for scripts/verify_site.mjs (ESM, so loaded with import()). A real
+// local HTTP server stands in for the live Pages site; the clock and sleep are
+// fake, so nothing waits. The _site fixture is built by the real
+// scripts/assemble_site.mjs.
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn, spawnSync } = require("node:child_process");
+const { pathToFileURL } = require("node:url");
+
+const scriptsDir = path.join(__dirname, "..", "..", "scripts");
+const verPath = path.join(scriptsDir, "verify_site.mjs");
+const verUrl = pathToFileURL(verPath).href;
+const asmUrl = pathToFileURL(path.join(scriptsDir, "assemble_site.mjs")).href;
+const feedUrl = pathToFileURL(path.join(scriptsDir, "release_feed.mjs")).href;
+
+const TAG = "v0.2.0";
+const sha = (bytes) => require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+
+// Builds <root>/site with the real assemble_site.mjs, and an empty <root>/live
+// that the local server serves.
+async function fixture({ withSw = false } = {}) {
+  const feed = await import(feedUrl);
+  const asm = await import(asmUrl);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "verify-site-"));
+  const tree = path.join(root, "tree");
+  const fw = path.join(root, "firmware");
+  const write = (rel, text) => {
+    const p = path.join(tree, ...rel.split("/"));
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, text);
+  };
+  write("site/index.html", "<html>index</html>");
+  write("site/flash.html", "<html>flash</html>");
+  write("site/site.css", "body{}");
+  write("components/omega_calibration/web/calibration_console.html", "<html>console</html>");
+  if (withSw) write("site/console-sw.js", "// sw");
+  fs.mkdirSync(fw);
+  fs.writeFileSync(path.join(root, "app.bin"), "app image bytes");
+  fs.writeFileSync(path.join(root, "full.bin"), "full image bytes, longer");
+  feed.run({
+    app: path.join(root, "app.bin"),
+    full: path.join(root, "full.bin"),
+    version: TAG.slice(1),
+    tag: TAG,
+    "notes-url": "https://example.test/notes",
+    "published-at": "2026-10-11T12:00:00Z",
+    out: fw,
+  });
+  const assets = fs.readdirSync(fw).map((name) => {
+    const bytes = fs.readFileSync(path.join(fw, name));
+    return { name, size: bytes.length, digest: `sha256:${sha(bytes)}` };
+  });
+  const releaseFile = path.join(root, "release.json");
+  fs.writeFileSync(
+    releaseFile,
+    JSON.stringify({ tagName: TAG, isDraft: false, isPrerelease: false, assets })
+  );
+  const site = path.join(root, "site");
+  asm.run({ tree, firmware: fw, release: releaseFile, tag: TAG, out: site });
+
+  const live = path.join(root, "live");
+  fs.cpSync(site, live, { recursive: true });
+  fs.rmSync(path.join(live, ".nojekyll"));
+
+  // Local server. `override(urlPath)` may return a status to send instead.
+  const requests = [];
+  const state = { override: () => undefined };
+  const server = http.createServer((req, res) => {
+    const urlPath = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    requests.push({ path: urlPath, headers: req.headers });
+    const forced = state.override(urlPath);
+    if (forced !== undefined) {
+      res.writeHead(forced);
+      res.end("forced");
+      return;
+    }
+    const file = path.join(live, ...urlPath.replace(/^\/omega-stick\//, "").split("/"));
+    if (fs.existsSync(file) && fs.statSync(file).isFile()) {
+      res.writeHead(200);
+      res.end(fs.readFileSync(file));
+    } else {
+      res.writeHead(404);
+      res.end("not found");
+    }
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}/omega-stick/`;
+  const fx = { root, site, live, base, requests, state, server };
+  fx.cleanup = async () => {
+    await new Promise((r) => server.close(r));
+    fs.rmSync(root, { recursive: true, force: true });
+  };
+  return fx;
+}
+
+async function withFixture(opts, fn) {
+  const fx = await fixture(opts);
+  try {
+    await fn(fx);
+  } finally {
+    await fx.cleanup();
+  }
+}
+
+// A fake clock: sleep advances it and runs the hook for the pass just done.
+function fakeTime(onSleep = () => {}) {
+  let t = 0;
+  let sleeps = 0;
+  return {
+    now: () => t,
+    sleep: async (ms) => {
+      t += ms;
+      sleeps += 1;
+      onSleep(sleeps);
+    },
+    get sleeps() {
+      return sleeps;
+    },
+  };
+}
+
+async function runVerify(fx, { baseUrl = fx.base, timeoutS = 720, intervalS = 30, time } = {}) {
+  const m = await import(verUrl);
+  const { files, absent } = m.expectedSite(fx.site);
+  const lines = [];
+  const clock = time || fakeTime();
+  const outcome = await m.verifySite(
+    { files, absent, baseUrl, timeoutS, intervalS },
+    { now: clock.now, sleep: clock.sleep, log: (l) => lines.push(l) }
+  );
+  const reportLines = [];
+  const code = m.report(outcome, (l) => reportLines.push(l));
+  return { outcome, lines, reportLines, code, clock };
+}
+
+test("live equals the site: passes on the first pass", async () => {
+  await withFixture({}, async (fx) => {
+    const r = await runVerify(fx);
+    assert.equal(r.outcome.ok, true);
+    assert.equal(r.outcome.passes, 1);
+    assert.equal(r.code, 0);
+    assert.equal(r.clock.sleeps, 0);
+    assert.match(r.reportLines.join("\n"), /index\.html {2}\d+ {2}[0-9a-f]{64} {2}ok/);
+    assert.match(r.reportLines.join("\n"), /console\/sw\.js {2}absent {2}ok/);
+  });
+});
+
+test("requests carry the no-cache headers", async () => {
+  await withFixture({}, async (fx) => {
+    await runVerify(fx);
+    assert.ok(fx.requests.length > 0);
+    for (const q of fx.requests) {
+      assert.equal(q.headers["cache-control"], "no-cache");
+      assert.equal(q.headers.pragma, "no-cache");
+    }
+  });
+});
+
+test("a stale file that becomes correct on the third pass passes, refetching only it", async () => {
+  await withFixture({}, async (fx) => {
+    const target = path.join(fx.live, "index.html");
+    fs.writeFileSync(target, "<html>OLD</html>");
+    const time = fakeTime((n) => {
+      if (n === 2) fs.copyFileSync(path.join(fx.site, "index.html"), target);
+    });
+    const r = await runVerify(fx, { time });
+    assert.equal(r.outcome.ok, true);
+    assert.equal(r.outcome.passes, 3);
+    assert.equal(r.code, 0);
+    const indexHits = fx.requests.filter((q) => q.path === "/omega-stick/index.html").length;
+    const cssHits = fx.requests.filter((q) => q.path === "/omega-stick/site.css").length;
+    assert.equal(indexHits, 3);
+    assert.equal(cssHits, 1);
+    assert.match(r.lines[0], /pass 1: 1 still differ: index\.html/);
+  });
+});
+
+test("a file that never matches fails at the timeout with expected vs live", async () => {
+  await withFixture({}, async (fx) => {
+    fs.writeFileSync(path.join(fx.live, "site.css"), "body{color:red}");
+    const r = await runVerify(fx, { timeoutS: 100, intervalS: 30 });
+    assert.equal(r.outcome.ok, false);
+    assert.equal(r.code, 1);
+    assert.equal(r.clock.sleeps, 3); // 30, 60, 90 s; a fourth would pass 100 s
+    const text = r.reportLines.join("\n");
+    assert.match(text, /site\.css: content differs/);
+    assert.match(text, /expected: status 200, size 6, sha256 [0-9a-f]{64}/);
+    assert.match(text, /live: {5}status 200, size 15, sha256 [0-9a-f]{64}/);
+    assert.match(text, /does not match the release.*Pulling a bad release/s);
+    assert.equal(r.reportLines.some((l) => /^index\.html/.test(l)), false);
+  });
+});
+
+test("a missing live file (404) fails", async () => {
+  await withFixture({}, async (fx) => {
+    fs.rmSync(path.join(fx.live, "flash.html"));
+    const r = await runVerify(fx, { timeoutS: 60 });
+    assert.equal(r.outcome.ok, false);
+    assert.match(r.reportLines.join("\n"), /flash\.html: HTTP 404/);
+  });
+});
+
+test("console/sw.js served with 200 fails when the site lacks it, and 404 passes", async () => {
+  await withFixture({}, async (fx) => {
+    fs.writeFileSync(path.join(fx.live, "console", "sw.js"), "// leftover");
+    const bad = await runVerify(fx, { timeoutS: 60 });
+    assert.equal(bad.outcome.ok, false);
+    assert.match(
+      bad.reportLines.join("\n"),
+      /console\/sw\.js: served, but this release does not have it/
+    );
+    fs.rmSync(path.join(fx.live, "console", "sw.js"));
+    const good = await runVerify(fx);
+    assert.equal(good.outcome.ok, true);
+  });
+});
+
+test("when the site has console/sw.js it must be served, and is not a must-be-absent path", async () => {
+  await withFixture({ withSw: true }, async (fx) => {
+    const m = await import(verUrl);
+    assert.deepEqual(m.expectedSite(fx.site).absent, []);
+    assert.equal((await runVerify(fx)).outcome.ok, true);
+  });
+});
+
+test("a 500 for one pass, then OK, passes", async () => {
+  await withFixture({}, async (fx) => {
+    fx.state.override = (p) => (p === "/omega-stick/site.css" ? 500 : undefined);
+    const time = fakeTime((n) => {
+      if (n === 1) fx.state.override = () => undefined;
+    });
+    const r = await runVerify(fx, { time });
+    assert.equal(r.outcome.ok, true);
+    assert.equal(r.outcome.passes, 2);
+  });
+});
+
+test("a connection error is a failure for that file, not a crash", async () => {
+  await withFixture({}, async (fx) => {
+    const dead = fx.base.replace(/:\d+\//, ":1/"); // nothing listens on port 1
+    const r = await runVerify(fx, { baseUrl: dead, timeoutS: 30, intervalS: 30 });
+    assert.equal(r.outcome.ok, false);
+    assert.match(r.reportLines.join("\n"), /request failed/);
+  });
+});
+
+test("the base URL works with and without a trailing slash", async () => {
+  await withFixture({}, async (fx) => {
+    const withSlash = await runVerify(fx, { baseUrl: fx.base });
+    const without = await runVerify(fx, { baseUrl: fx.base.replace(/\/$/, "") });
+    const many = await runVerify(fx, { baseUrl: fx.base + "//" });
+    assert.equal(withSlash.outcome.ok, true);
+    assert.equal(without.outcome.ok, true);
+    assert.equal(many.outcome.ok, true);
+  });
+});
+
+test(".nojekyll is not checked", async () => {
+  await withFixture({}, async (fx) => {
+    const m = await import(verUrl);
+    assert.equal(fs.existsSync(path.join(fx.site, ".nojekyll")), true);
+    assert.equal(m.expectedSite(fx.site).files.some((f) => f.path === ".nojekyll"), false);
+    await runVerify(fx);
+    assert.equal(fx.requests.some((q) => q.path.endsWith(".nojekyll")), false);
+  });
+});
+
+test("bad arguments are refused", async () => {
+  const m = await import(verUrl);
+  assert.throws(() => m.parseArgs(["--site", "x"]), /missing --base-url/);
+  assert.throws(() => m.parseArgs(["site"]), /bad argument/);
+  assert.throws(
+    () => m.parseArgs(["--site", "x", "--base-url", "y", "--timeout-s", "soon"]),
+    /--timeout-s must be/
+  );
+  assert.throws(() => m.normalizeBase("ftp://example.test/"), /must be http or https/);
+  assert.throws(() => m.normalizeBase("not a url"), /not a URL/);
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), "verify-empty-"));
+  try {
+    assert.throws(() => m.expectedSite(empty), /has no files/);
+    assert.throws(() => m.expectedSite(path.join(empty, "nope")), /not a directory/);
+    fs.writeFileSync(path.join(empty, ".nojekyll"), "");
+    assert.throws(() => m.expectedSite(empty), /has no files/);
+  } finally {
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+test("CLI exits 0 on a match, 1 on a mismatch, and 1 with one line on bad arguments", async () => {
+  await withFixture({}, async (fx) => {
+    const argv = (extra = []) => [
+      verPath, "--site", fx.site, "--base-url", fx.base, "--interval-s", "0", ...extra,
+    ];
+    // spawnSync blocks this process's event loop, which would stop the local
+    // server answering, so run the CLI in an async child instead.
+    const runAsync = (a) =>
+      new Promise((resolve) => {
+        const child = spawn(process.execPath, a);
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (d) => (stdout += d));
+        child.stderr.on("data", (d) => (stderr += d));
+        child.on("close", (status) => resolve({ status, stdout, stderr }));
+      });
+
+    const ok = await runAsync(argv());
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /pass 1: all \d+ files match/);
+    assert.match(ok.stdout, /firmware\/latest\.json {2}\d+ {2}[0-9a-f]{64} {2}ok/);
+
+    fs.writeFileSync(path.join(fx.live, "site.css"), "different");
+    const bad = await runAsync(argv(["--timeout-s", "0"]));
+    assert.equal(bad.status, 1);
+    assert.match(bad.stdout, /site\.css: content differs/);
+    assert.match(bad.stdout, /Pulling a bad release/);
+
+    // No server needed for argument errors.
+    const noSite = spawnSync(process.execPath, [verPath, "--site", path.join(fx.root, "none"), "--base-url", fx.base], {
+      encoding: "utf8",
+    });
+    assert.equal(noSite.status, 1);
+    assert.match(noSite.stderr, /verify_site\.mjs: .*not a directory/);
+    assert.equal(noSite.stderr.trim().split("\n").length, 1);
+    const badUrl = spawnSync(process.execPath, [verPath, "--site", fx.site, "--base-url", "file:///x"], {
+      encoding: "utf8",
+    });
+    assert.equal(badUrl.status, 1);
+    assert.match(badUrl.stderr, /must be http or https/);
+  });
+});
