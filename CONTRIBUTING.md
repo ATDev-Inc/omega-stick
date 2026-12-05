@@ -199,11 +199,12 @@ hand, in the pull request that warrants it:
 - **MINOR** for a new user-visible feature.
 - **PATCH** for fixes.
 
-Builds embed the number alone for a release (clean tree at the tag), and
-`<version>+<7-char sha>` otherwise, with `.dirty` added for uncommitted changes.
-A release tag is `vMAJOR.MINOR.PATCH` (for example `v0.1.0`), placed on the merge
-commit, and CI refuses to publish a release whose tag does not match
-`version.txt`. See [docs/firmware-updates.md](docs/firmware-updates.md).
+Release builds embed the number alone. Local builds embed it only at a clean
+tree on a matching tag, and `<version>+<7-char sha>` otherwise, with `.dirty`
+added for uncommitted changes. A release is cut by a maintainer with the
+"Prepare release" workflow after a PR bumps `version.txt` and adds a CHANGELOG
+section; the tag `vMAJOR.MINOR.PATCH` (for example `v0.1.0`) is created when
+the tested draft is published. See [docs/firmware-updates.md](docs/firmware-updates.md).
 
 The console and the firmware can be on different versions, so the protocol is
 append-only:
@@ -250,7 +251,11 @@ There is still no automated hardware test. Anything touching sensor reads, USB
 enumeration, or the calibration sweep's real-world behaviour needs manual
 verification on a board; describe what you did in the PR. When testing input
 behaviour, check more than the happy path: slow movements, held positions,
-rapid direction changes, and the sensor being unplugged mid-session.
+rapid direction changes, and the sensor cable disconnected while USB is
+unplugged (never plug or unplug it while the board has power). With the sensor
+missing at power-up the stick does not start at all: expect no cursor or
+gamepad input, and no console connection, until you unplug USB, reconnect the
+sensor and plug USB in again.
 
 ### Host unit tests
 

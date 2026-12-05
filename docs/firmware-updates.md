@@ -248,10 +248,13 @@ A build without an OTA engine wired in replies ERROR to the OTA messages.
 
 ## Releases and the Pages site
 
-Publishing a non-prerelease GitHub release makes
-[package_main.yml](../.github/workflows/package_main.yml) also build a merged
-full-flash image (`idf.py merge-bin`) and publish
-<https://atdev-inc.github.io/omega-stick/>:
+[release_prepare.yml](../.github/workflows/release_prepare.yml) ("Prepare
+release") builds a draft release with a merged full-flash image
+(`idf.py merge-bin`) among its files, and running
+[release_publish.yml](../.github/workflows/release_publish.yml) ("Publish
+release") after testing, with the draft's release id, publishes the draft and deploys
+<https://atdev-inc.github.io/omega-stick/> (see
+[Cutting a release](#cutting-a-release)):
 
 | Path | Contents |
 | --- | --- |
@@ -265,13 +268,72 @@ full-flash image (`idf.py merge-bin`) and publish
 | `/firmware/latest.json` | Feed the console reads |
 | `/firmware/SHA256SUMS` | `sha256sum -c` format |
 
-The same `/firmware/` files are attached to the GitHub release, along with a
+The same `/firmware/` files are attached to the draft by "Prepare release", along with a
 copy of the console named `omega_stick_console.html` (the page at `/console/`,
 under a download-friendly name, outside `/firmware/` so it is not in the feed
 or in `SHA256SUMS`). The console's "Save a copy of this page" button saves the
 same file. Browsers fetch
 from Pages because GitHub release downloads send no CORS headers and Pages
 does. Drafts and prereleases do not update Pages.
+
+The site is deployed from the release, not rebuilt from `main`.
+[scripts/assemble_site.mjs](../scripts/assemble_site.mjs) builds it for a
+release tag from two inputs: the tag's source tree (landing page, first-flash
+page, stylesheet, console, and the console service worker when the tag has one)
+and the firmware files attached to that GitHub release (`latest.json`,
+`manifest.json`, `SHA256SUMS` and the two versioned images). It refuses a draft
+or a pre-release, and checks every firmware file against `SHA256SUMS` and
+against the release's own asset digests, so the site only serves bytes the
+release carries. The composite action
+[.github/actions/deploy-site](../.github/actions/deploy-site) reads the release
+once, finds the commit its tag points at, and checks the release against its
+recorded sign-off (`scripts/release_signoff.mjs check --stage published`) for
+every deploy, including a manual redeploy: a full release whose files were
+replaced after sign-off is refused. `v0.1.0` and `v0.1.1`, made before the
+sign-off existed, are allowed by name (`LEGACY_RELEASES` in the script) and skip
+only the record and digest-against-record part; any other release without a
+record is refused. The action then checks out the verified commit (not the tag
+again), downloads the firmware files, runs the script on the same release data
+and deploys to Pages. "Prepare release" generates the feed and attaches it and
+the console copy to the draft. Automatic deploys follow version order, decided
+from the releases and not from what Pages serves (Pages caches for 10 minutes,
+so its live feed can lag). "Publish release" refuses to publish a draft when a
+newer full release is already out, so a release is never published behind a
+newer one, and GitHub's Latest release (README's `/releases/latest` link)
+always moves forward. A release published out of order anyway (on the release
+page, or a pre-release changed back to a full one) is not deployed
+automatically: before the deploy assembles anything it finds the newer full
+release, skips with a warning and leaves Pages alone. To put such a release
+on the site, run "Redeploy Pages site" by hand, which is an intentional
+rollback.
+
+The "Redeploy Pages site" workflow
+([pages_redeploy.yml](../.github/workflows/pages_redeploy.yml)) runs the same
+action by hand for any full release (see
+[Pulling a bad release](#pulling-a-bad-release)). On pull requests that touch
+the action or the two scripts it also rebuilds the sites of the oldest and the
+newest full release without deploying (`pick-releases` and `rehearse-existing`,
+not a required check): the oldest proves an old layout still rebuilds, the
+newest proves the current one.
+After deploying, the action runs
+[scripts/verify_site.mjs](../scripts/verify_site.mjs), which fetches every file
+of the assembled site from the live URL and requires it to match byte for byte
+(and `/console/sw.js` to be absent when the tag has no service worker). It also
+fetches the directory URL of every `index.html` (`/` and `/console/`), which
+is what users open. Pages caches responses for 10 minutes, so it retries for
+up to 12 minutes; once everything has matched it makes one more full pass, and
+only a pass where every target matches counts. No request outlives the
+deadline, and a pass that ends after it fails. It runs under the lock below, so
+no other deploy can land meanwhile; a failure turns the run red but undoes
+nothing.
+Every job that deploys holds the `pages` concurrency group (`queue: max`) from
+the release check through deployment. Deploys run one at a time in the order
+they entered the group, and a waiting deploy keeps its place: none cancels
+another. Each deploy re-checks its release when its turn comes, and a release
+marked pre-release or deleted in the meantime (or deleted and recreated) fails
+the check instead of being put back. "Publish release" also passes the id of
+the release it published. Nothing uploads to or edits the files of a published
+release.
 
 After one visit with internet, the hosted console also opens with no internet:
 `/console/sw.js` keeps a copy of the console page. It is network first, so
@@ -305,7 +367,8 @@ Pages is already set up for this repository (Settings > Pages > Source:
 GitHub Actions, and the `github-pages` environment allows `main` and `v*`
 tags). A fork needs the same two settings before its first release can
 deploy. The site went live with v0.1.0 on 2026-10-25, and each full release
-redeploys it.
+redeploys it. An earlier release can be put back by hand, see
+[Pulling a bad release](#pulling-a-bad-release).
 
 ## First flash and recovery
 
@@ -495,7 +558,12 @@ before `project()`. What a build embeds and reports:
 | Built with uncommitted changes | `0.1.0+1a2b3c4.dirty` |
 | Git unavailable (for example a source tarball) | `0.1.0+unknown` |
 
-`idf.py -DPROJECT_VER=...` overrides all of this.
+`idf.py -DPROJECT_VER=...` overrides all of this. Release builds use it:
+"Prepare release" builds before the tag exists, so it passes
+`-DPROJECT_VER=MAJOR.MINOR.PATCH` and then runs
+`scripts/release_signoff.mjs app-version`, which requires the version embedded
+in the built image to equal that number exactly. The tag-based rule above still
+describes local builds.
 
 CMake re-runs on the next `idf.py build` when `version.txt` changes or a commit
 moves HEAD, so an incremental build picks up a version bump or a new commit.
@@ -526,26 +594,151 @@ SHA identifies the exact image.
 
 ### Cutting a release
 
+A release is built once, as a draft, and a person tests those exact files
+before anyone else can get them. Running "Publish release" is the sign-off.
+
 1. Open a PR that bumps `version.txt` and turns the `[Unreleased]` section of
-   [CHANGELOG.md](../CHANGELOG.md) into `[MAJOR.MINOR.PATCH] - YYYY-MM-DD`,
+   [CHANGELOG.md](../CHANGELOG.md) into `## [MAJOR.MINOR.PATCH] - YYYY-MM-DD`,
    with a fresh empty `[Unreleased]` above it and the compare links at the
-   bottom updated. Make sure it builds and the host tests pass.
-2. Merge it to `main`.
-3. Tag the merge commit `vMAJOR.MINOR.PATCH` (for example `v0.1.0`), push the tag,
-   and publish a GitHub release for it. CI refuses to publish if the tag does
-   not match `version.txt`.
-4. [package_main.yml](../.github/workflows/package_main.yml) builds the release
-   and attaches `build/*.bin` (including `omega_stick.bin`, the file users
-   upload), `build/*.elf`, `bootloader.bin`, `partition-table.bin`,
-   `flasher_args.json` and `flash_args`. For a published, non-prerelease
-   release it also attaches the versioned images and feed and deploys the
-   [Pages site](#releases-and-the-pages-site). The release's `omega_stick.bin`
-   reports exactly `MAJOR.MINOR.PATCH`.
+   bottom updated. Make sure it builds and the host tests pass, then merge it
+   to `main`.
+2. On GitHub open Actions, choose "Prepare release" in the left list, click
+   "Run workflow", keep the branch `main` and click the green "Run workflow"
+   button. No tag needs to be pushed. The run refuses to start when
+   `version.txt` is not greater than every existing release tag, when
+   CHANGELOG.md has no section for it, or when a release or draft for the
+   version already exists. It builds the firmware, checks the built image
+   embeds exactly `MAJOR.MINOR.PATCH`, and creates a **draft** release with
+   every file attached (`omega_stick.bin`, the other `build/*.bin` files,
+   `bootloader.bin`, `partition-table.bin`, `flasher_args.json`, `flash_args`,
+   the versioned images and feed, `omega_stick_console.html` and the three
+   programmers). The notes are made from the CHANGELOG section and add a test
+   checklist, a table of sha256 digests of every file and a sign-off marker.
+   No tag exists yet.
+3. Open the draft from the link in the run's summary, or from the repository's
+   Releases page (drafts are at the top, visible to maintainers only).
+4. Flash the files attached to the draft on a stick (the programmers, or
+   `omega_stick.bin` through the console) and work through the checklist in
+   the draft's notes. Do not build your own: the point is that the binary
+   you test is the binary users get.
+5. If something fails, delete the draft. That is safe: it was never published
+   and no tag exists. Fix it on `main` and prepare the release again. Only one
+   prepared draft can exist at a time: "Prepare release" refuses to start while
+   one is waiting, so publish or delete it first.
+6. If everything passes, open Actions, choose "Publish release" in the left
+   list, click "Run workflow", type or paste the draft's release id in the
+   `release_id` box (a number; it is in the Prepare release summary and at the
+   top of the draft's notes) and click the green "Run workflow" button. That is
+   the sign-off, and the id ties it to the draft you tested. If that draft was
+   deleted and the version prepared again, the new draft has a new id: the old
+   id is refused, and the new draft needs a new test. Do not click
+   "Publish release" on the release page: a published release's files are public at once, before any
+   check has run. First call out any update that needs a serial flash (a
+   partition table change) at the top of the draft's notes.
+7. The workflow
+   ([release_publish.yml](../.github/workflows/release_publish.yml)) reads the
+   release with that exact id and checks the draft while it is still private:
+   every file's digest and size against the record in the notes, no file added
+   or missing, and the commit it will be tagged at. It refuses when a newer
+   full release is already out ("vX is already out; prepare a new version from
+   current main instead"), when a tag of that name already exists anywhere but
+   at that commit (it follows annotated tags up to 5 levels), and when
+   `.github/workflows/` on `main` differs from the draft's commit (see below).
+   It reads the draft once more right before publishing and refuses if
+   anything changed since the check. Only then does it publish the draft
+   (which creates the tag `vMAJOR.MINOR.PATCH` at the commit that was built)
+   and deploy the [Pages site](#releases-and-the-pages-site), then check the
+   live site. Its run must be green. It never builds and never changes the
+   draft's files. If it refuses, the draft stays private and nothing is
+   deployed: delete the draft, run "Prepare release" again and test again.
+8. If the deploy fails after the draft was published, use "Re-run failed
+   jobs" on the same run, or run "Publish release" again with the same id.
+   Either way the release is already published, so it is not published a
+   second time and only the deploy runs. A retry never picks up another
+   draft, because the id chooses the release. A release that has been marked
+   as a pre-release is refused. If someone clicks Publish on the release page
+   while the workflow is checking, the run stops and says the release is
+   already public: do not delete it or its tag, read the deploy that its
+   publication starts (its sign-off check says whether the files match the
+   record) and, if they do not, follow
+   [Pulling a bad release](#pulling-a-bad-release).
+
+If the run says workflows changed on main since the draft was prepared, someone
+changed a file under `.github/workflows/` after the draft was made. GitHub
+only lets a token with the `workflows` permission publish such a release, and
+the built-in token cannot have it, so publishing would fail every time. Delete
+the draft, run "Prepare release" on the current `main` and test the new files.
 
 Users then update through the console, with the image from the release or the
 console's latest-firmware check.
-Paste the release's CHANGELOG section into the release notes, and call out any
-update that needs a serial flash (a partition table change) at the top.
+
+Do not create the release with GitHub's "Draft a new release" button, or
+publish a tag by hand: a release made that way has no sign-off marker, and the
+Pages deploy refuses it and deploys nothing. The same goes for publishing the
+prepared draft on the release page: the files are public by then, and the
+deploy only runs after the fact (the check still refuses a release whose files
+differ from the record).
+
+Release candidates are not supported. The draft step replaces them: the
+firmware is already built and testable before it is public, and a
+pre-release would not be deployed anyway.
+
+### Pulling a bad release
+
+Do these in order. Nothing here touches a stick, and nothing needs the command
+line.
+
+1. **Make the bad release ineligible.** On GitHub, open the repository's
+   Releases page, click the pencil (Edit) on the bad release, tick "Set as a
+   pre-release" and click "Update release". Keep it a pre-release and do not
+   delete it, so the record of what was shipped stays.
+   Do this first: the deploy jobs refuse a pre-release, so no queued or re-run
+   deploy can put the bad release back on Pages while you fix it. Command line
+   alternative:
+   `gh release edit vX.Y.Z --prerelease`.
+2. **Confirm it is a pre-release.** Reload the release page and check it
+   shows "Pre-release". If it does not, tick "Set as a pre-release" again and
+   click "Update release". Only then go on.
+3. **Put the previous release back.** On GitHub open Actions, choose "Redeploy
+   Pages site" in the left list, click "Run workflow", type the previous full
+   release's tag (for example `v0.1.1`) in the `tag` box and click the green
+   "Run workflow" button. Command line alternative:
+   `gh workflow run pages_redeploy.yml -f tag=vX.Y.Z`. The workflow rebuilds the
+   site from that tag's source and the firmware files attached to that release,
+   and refuses a draft or a pre-release. It also checks the release's sign-off,
+   so it works for a release made by "Prepare release" and "Publish release",
+   and for `v0.1.0` and `v0.1.1` (made before sign-off, allowed by name), and
+   refuses any other release.
+4. **Check it.** The run must be green: it checks the live site itself and is
+   only green once Pages serves the release's files (this can take up to 12
+   minutes). As a second look, open
+   <https://atdev-inc.github.io/omega-stick/firmware/latest.json> and confirm
+   `version` is the previous release. Pages can serve a cached copy for a few
+   minutes, so reload after a short wait before assuming it failed.
+5. **Know what this did and did not do.**
+   - It did: the hosted console, the first-flash page and the feed all go back
+     to the previous release together.
+   - It did not touch any stick. A stick that already installed the bad
+     release keeps running it until someone updates or reverts it.
+   - The console does not offer the older feed version to such a stick. It
+     compares the stick's version with the feed, and when the stick is newer it
+     only says "You have X, which is newer than the latest release" and keeps
+     "Download and install" hidden. A user on the bad release has three ways
+     back: the console's "Revert to previous firmware" button (see
+     [Going back deliberately](#going-back-deliberately); it works when the
+     other slot still holds the earlier image), uploading the previous
+     release's `omega_stick.bin` with the console's file picker (downgrades are
+     allowed, D22 rule 3), or the first-flash page. The first-flash page erases
+     everything on the board, including calibration and settings, so it is the
+     last resort.
+6. **Fix forward.** Prepare a new patch release (see
+   [Cutting a release](#cutting-a-release)). Running "Publish release" for its
+   draft deploys it normally and moves the feed forward again.
+
+To rehearse, tick "dry_run" in the Run workflow form: the site is assembled and
+kept as a run artifact, and nothing is deployed. Redeploying `v0.1.0` or
+`v0.1.1` produces a site without `/console/sw.js`, because those tags predate
+the service worker.
 
 ## Limitations
 
