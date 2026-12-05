@@ -59,6 +59,10 @@ node --test "tests/web/*.test.js"
   asset digests, `latest.json` and `manifest.json`) and lays out the Pages
   site. Firmware fixtures come from the real `release_feed.mjs`; a failed
   check must leave `--out` unwritten, and the CLI is run once for exit codes.
+- `verify_site.test.js`: `scripts/verify_site.mjs`, which checks the live
+  Pages site against the assembled one. A local HTTP server stands in for
+  Pages and a fake clock replaces the waiting; the site fixture comes from the
+  real `assemble_site.mjs`. The CLI is run once, with `--interval-s 0`.
 - `sim.test.js`: the simulator helpers in `omega_protocol.js`
   (`encodeSimMessage`, `parseSimMessage`, `validateSimScript` against the rules
   in `docs/simulator.md`, `createHidAccumulator`).

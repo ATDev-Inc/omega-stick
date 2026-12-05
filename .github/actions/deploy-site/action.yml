@@ -118,6 +118,20 @@ runs:
       with:
         artifact_name: github-pages-${{ github.run_attempt }}
 
+    # Reads _site and compares it with what Pages serves, retrying for up to
+    # 12 minutes while the CDN's 10 minute cache expires. It runs inside the
+    # job that holds the `pages` concurrency lock, so no other deploy can land
+    # while it checks. A failure marks the run red but undoes nothing: see
+    # docs/firmware-updates.md, "Pulling a bad release".
+    - name: Check the live site matches the release
+      if: ${{ inputs.deploy == 'true' }}
+      shell: bash
+      env:
+        PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+      run: |
+        set -eu
+        node scripts/verify_site.mjs --site _site --base-url "${PAGE_URL}"
+
     - name: Keep the site as a run artifact
       if: ${{ inputs.deploy != 'true' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

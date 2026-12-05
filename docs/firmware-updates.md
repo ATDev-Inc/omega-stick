@@ -296,6 +296,17 @@ the action or the two scripts it also rebuilds the sites of the oldest and the
 newest full release without deploying (`pick-releases` and `rehearse-existing`,
 not a required check): the oldest proves an old layout still rebuilds, the
 newest proves the current one.
+After deploying, the action runs
+[scripts/verify_site.mjs](../scripts/verify_site.mjs), which fetches every file
+of the assembled site from the live URL and requires it to match byte for byte
+(and `/console/sw.js` to be absent when the tag has no service worker). It also
+fetches the directory URL of every `index.html` (`/` and `/console/`), which
+is what users open. Pages caches responses for 10 minutes, so it retries for
+up to 12 minutes; once everything has matched it makes one more full pass, and
+only a pass where every target matches counts. No request outlives the
+deadline, and a pass that ends after it fails. It runs under the lock below, so
+no other deploy can land meanwhile; a failure turns the run red but undoes
+nothing.
 Every job that deploys holds the `pages` concurrency group (`queue: max`) from
 the release check through deployment. Deploys run one at a time in the order
 they entered the group, and a waiting deploy keeps its place: none cancels
@@ -614,7 +625,9 @@ line.
    `gh workflow run pages_redeploy.yml -f tag=vX.Y.Z`. The workflow rebuilds the
    site from that tag's source and the firmware files attached to that release,
    and refuses a draft or a pre-release.
-5. **Check it.** The run must be green. Then open
+5. **Check it.** The run must be green: it checks the live site itself and is
+   only green once Pages serves the release's files (this can take up to 12
+   minutes). As a second look, open
    <https://atdev-inc.github.io/omega-stick/firmware/latest.json> and confirm
    `version` is the previous release. Pages can serve a cached copy for a few
    minutes, so reload after a short wait before assuming it failed.

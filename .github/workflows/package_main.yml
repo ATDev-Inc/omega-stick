@@ -253,6 +253,9 @@ jobs:
     needs: feed
     if: ${{ github.event_name == 'release' && github.event.action == 'published' && !github.event.release.prerelease }}
     runs-on: ubuntu-latest
+    # A hung step must not hold the `pages` lock indefinitely. A normal run
+    # takes a few minutes, plus up to 12 for the live-site check.
+    timeout-minutes: 30
     permissions:
       contents: read # read the release and its files
       pages: write # publish the site
