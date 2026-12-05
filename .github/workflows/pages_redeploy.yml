@@ -1,0 +1,100 @@
+name: Redeploy Pages site
+
+# Puts a chosen release on the Pages site (web console, firmware update feed,
+# first-flash page). Use it to pull a bad release: redeploy the earlier one.
+# The tag must be a full release (not a draft or pre-release) with its
+# firmware files attached. The site is assembled from the tag's source tree
+# plus those release files, the same way package_main.yml does after a
+# release. Steps and cautions: docs/firmware-updates.md, "Pulling a bad release".
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to put on the Pages site, for example v0.1.1
+        type: string
+        required: true
+      dry_run:
+        description: Assemble the site and keep it as a run artifact, without deploying
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/actions/deploy-site/**'
+      - '.github/workflows/pages_redeploy.yml'
+      - 'scripts/assemble_site.mjs'
+      - 'scripts/release_feed.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  redeploy:
+    name: Deploy the release to GitHub Pages
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write # publish the site
+      id-token: write # prove to Pages the deploy comes from this workflow
+    environment:
+      name: github-pages
+      url: ${{ steps.site.outputs.page_url }}
+    # Same group as the pages job in package_main.yml, so the two never overlap.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assemble and deploy
+        id: site
+        uses: ./.github/actions/deploy-site
+        with:
+          tag: ${{ inputs.tag }}
+
+  rehearse:
+    name: Assemble the site without deploying
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assemble
+        uses: ./.github/actions/deploy-site
+        with:
+          tag: ${{ inputs.tag }}
+          deploy: 'false'
+
+  # Both releases predate site/console-sw.js, so they prove the action can
+  # still rebuild an old release. Pull requests from forks only get a read
+  # token, which is enough: nothing here deploys or writes.
+  rehearse-existing:
+    name: Rebuild ${{ matrix.tag }} without deploying
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [v0.1.0, v0.1.1]
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assemble
+        uses: ./.github/actions/deploy-site
+        with:
+          tag: ${{ matrix.tag }}
+          deploy: 'false'
