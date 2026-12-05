@@ -107,9 +107,11 @@ environment allowing `main` and `v*` tags, so do not change those settings.
 Build, static analysis, and host tests should all pass. Prefer an inline
 `// cppcheck-suppress <id>` with a reason over adding to `suppressions.txt`.
 
-`static_analysis.yml` runs on `pull_request_target` with a write token, which
-is why it keeps `use_cmake: false` and no init script. Do not change that: it
-would run untrusted PR code with write access.
+`static_analysis.yml` runs on `pull_request` (GitHub blocks
+`pull_request_target` on public repositories by default since 2026-12). It
+keeps `use_cmake: false` and no init script, so the analysed code is never
+executed; do not change that. Pull requests from forks get their report in the
+job log instead of a PR comment.
 
 ## Layout
 
