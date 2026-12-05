@@ -278,7 +278,19 @@ jobs:
           node scripts/release_signoff.mjs same-snapshot \
             --before "${RUNNER_TEMP}/draft.json" \
             --after "${RUNNER_TEMP}/draft_again.json"
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false -f make_latest="${MAKE_LATEST}" --jq '.html_url'
+          # tag_name and target_commitish are sent again: an edit of a draft
+          # without them can drop its pending tag.
+          tag="$(jq -r .tag_name "${RUNNER_TEMP}/draft_again.json")"
+          target="$(jq -r .target_commitish "${RUNNER_TEMP}/draft_again.json")"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -f tag_name="${tag}" -f target_commitish="${target}" \
+            -F draft=false -f make_latest="${MAKE_LATEST}" > "${RUNNER_TEMP}/published.json"
+          if ! jq -e --arg t "${tag}" '.draft == false and .tag_name == $t' "${RUNNER_TEMP}/published.json" > /dev/null; then
+            echo "Release ${RELEASE_ID} did not come out as ${tag}; not deploying:" >&2
+            jq '{draft, tag_name, target_commitish}' "${RUNNER_TEMP}/published.json" >&2
+            exit 1
+          fi
+          jq -r .html_url "${RUNNER_TEMP}/published.json"
 
       - name: Assemble and deploy
         id: site

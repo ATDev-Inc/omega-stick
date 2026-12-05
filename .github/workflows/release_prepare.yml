@@ -358,8 +358,18 @@ jobs:
           gh api "repos/${GITHUB_REPOSITORY}/releases/${id}" > "${RUNNER_TEMP}/draft_now.json"
           node scripts/release_signoff.mjs fill-release-id \
             --release "${RUNNER_TEMP}/draft_now.json" --id "${id}" --out "${RUNNER_TEMP}/body_with_id.md"
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${id}" -F body="@${RUNNER_TEMP}/body_with_id.md" > "${RUNNER_TEMP}/patched.json"
-          if ! jq -e --arg m "release id ${id}." '.draft == true and (.body | contains($m)) and (.body | contains("RELEASE_ID_PLACEHOLDER") | not)' "${RUNNER_TEMP}/patched.json" > /dev/null; then
+          # Editing a draft without tag_name can drop its pending tag (the
+          # release becomes untagged-...), so the tag and target are sent again
+          # and checked in the reply.
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${id}" \
+            -f tag_name="${tag}" -f target_commitish="${SHA}" \
+            -F body="@${RUNNER_TEMP}/body_with_id.md" > "${RUNNER_TEMP}/patched.json"
+          if ! jq -e --arg t "${tag}" --arg s "${SHA}" '.draft == true and .tag_name == $t and .target_commitish == $s' "${RUNNER_TEMP}/patched.json" > /dev/null; then
+            echo "After the notes edit, draft ${id} is not a draft for ${tag} at ${SHA}:" >&2
+            jq '{draft, tag_name, target_commitish}' "${RUNNER_TEMP}/patched.json" >&2
+            exit 1
+          fi
+          if ! jq -e --arg m "release id ${id}." '(.body | contains($m)) and (.body | contains("RELEASE_ID_PLACEHOLDER") | not)' "${RUNNER_TEMP}/patched.json" > /dev/null; then
             echo "The draft's notes do not show release id ${id} after the edit." >&2
             exit 1
           fi
