@@ -1918,7 +1918,7 @@ TEST(control_speed_applies_to_movement_withheld_and_released_after_a_fast_push) 
   CHECK_EQ(p.button_polls, 0);
   // Everything that went out, plus the carry still held, is the scaled total:
   // (3 + 21 * 6) * 0.5 over the 22 polls.
-  CHECK_NEAR(static_cast<float>(p.sum_dx) + p.s.rem_dx, (3.0f + 21.0f * 6.0f) * 0.5f, 1e-6);
+  CHECK_NEAR(p.sum_dx + static_cast<double>(p.s.rem_dx), (3.0 + 21.0 * 6.0) * 0.5, 1e-6);
   CHECK_EQ(p.s.owed_dx, 0);
 }
 
