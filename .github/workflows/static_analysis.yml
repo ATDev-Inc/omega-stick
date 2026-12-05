@@ -1,28 +1,28 @@
 name: Static analysis
 
-# 'pull_request_target' is deliberate, not an oversight.
+# Runs on `pull_request`, not `pull_request_target`. GitHub now blocks
+# `pull_request_target` on public repositories by default (every run here ended
+# in "startup failure" from 2026-12-05), and `pull_request` is the safer event
+# anyway: the workflow and the code come from the pull request, and a pull
+# request from a fork gets a read-only token and no secrets.
 #
-# It runs with a write token so the action can post its report as a PR comment,
-# which a 'pull_request' run from a fork cannot do. Normally that pairing is
-# dangerous, because pull_request_target checks out the BASE branch and any
-# attempt to analyse the contributor's code means running untrusted code with a
-# write token. esp-cpp/StaticAnalysis handles this itself: its entrypoint
-# detects the pull_request_target event and clones the PR head into a separate
-# 'pr_tree' directory, so the contributor's code is analysed but never executed.
+# The action posts its report as a PR comment, which needs a write token. Pull
+# requests from branches of this repository get one; for a pull request from a
+# fork the token is read-only, so force_console_print below sends the report to
+# the job log instead of failing on the comment.
 #
-# Two things keep that safe, so think hard before changing either:
-#   - use_cmake stays false, so no CMake configure step runs on PR code.
-#   - no init_script is set, since that would execute a script from the PR.
-on: # zizmor: ignore[dangerous-triggers] -- see the explanation above
+# The analysed code is still never executed: use_cmake stays false (no CMake
+# configure step) and no init_script is set. Keep it that way.
+on:
   # "**" not "*": GitHub branch globs treat "*" as matching any characters
   # EXCEPT "/", so a filter of "*" silently skips every pull request whose base
   # branch contains a slash (feat/..., chore/...). That is a silent skip rather
   # than a failure, which is the dangerous kind.
-  pull_request_target:
+  pull_request:
     branches:
       - "**"
 
-# The write token exists only so the action can post its report as a PR
+# The write permission exists only so the action can post its report as a PR
 # comment; nothing else here needs more than read access.
 permissions:
   contents: read
@@ -36,13 +36,17 @@ jobs:
     - name: Checkout repo
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        persist-credentials: false # the action clones the PR head with its own token
+        persist-credentials: false
 
     - name: Run static analysis
       uses: esp-cpp/StaticAnalysis@36a11b0254834d560700eafd3d11f9f9b31bca7c # master on 2026-10-10
       with:
         # Do not build the project and do not use cmake to generate compile_commands.json
         use_cmake: false
+
+        # A fork's pull request has a read-only token, so print the report to the
+        # log instead of posting a comment that would fail.
+        force_console_print: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
 
         # (Optional) cppcheck args
         cppcheck_args: --check-level=exhaustive --force --enable=all --inline-suppr --inconclusive --platform=mips32 --std=c++17 --suppressions-list=$GITHUB_WORKSPACE/suppressions.txt
