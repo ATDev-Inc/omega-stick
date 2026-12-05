@@ -373,3 +373,120 @@ function resyncSums(fx) {
   fs.writeFileSync(path.join(fx.fw, "SHA256SUMS"), lines);
   fx.writeRelease();
 }
+
+// The previous release: a second fixture for an older tag, wired in as the
+// --previous-* arguments of the first.
+async function withPrevious(opts, fn) {
+  const { prevTag = "v0.1.1", ...rest } = opts;
+  await withFixture(rest, async (fx) => {
+    const prev = await fixture({ tag: prevTag, withSw: false });
+    try {
+      fx.prev = prev;
+      Object.assign(fx.args, {
+        "previous-tag": prevTag,
+        "previous-tree": prev.tree,
+        "previous-firmware": prev.fw,
+        "previous-release": prev.args.release,
+      });
+      await fn(fx);
+    } finally {
+      prev.cleanup();
+    }
+  });
+}
+
+test("previous release: its console and firmware go under previous/, byte for byte", async () => {
+  const m = await import(asmUrl);
+  await withPrevious({}, (fx) => {
+    const res = m.run(fx.args);
+    const out = fx.args.out;
+    assert.equal(res.previousVersion, "0.1.1");
+    assert.deepEqual(
+      fs.readFileSync(path.join(out, "previous", "console", "index.html")),
+      fs.readFileSync(
+        path.join(fx.prev.tree, "components", "omega_calibration", "web", "calibration_console.html")
+      )
+    );
+    for (const name of [
+      "latest.json",
+      "manifest.json",
+      "SHA256SUMS",
+      "omega_stick-0.1.1.bin",
+      "omega_stick-0.1.1-full.bin",
+    ]) {
+      assert.deepEqual(
+        fs.readFileSync(path.join(out, "previous", "firmware", name)),
+        fs.readFileSync(path.join(fx.prev.fw, name)),
+        name
+      );
+    }
+    // Only the console at console/ may register the service worker.
+    assert.equal(fs.existsSync(path.join(out, "previous", "console", "sw.js")), false);
+    assert.equal(fs.existsSync(path.join(out, "previous", "sw.js")), false);
+    // The main release is laid out exactly as without a previous one.
+    assert.equal(fs.existsSync(path.join(out, "console", "sw.js")), true);
+    assert.equal(res.written.length, 11 + 6);
+    assert.equal(res.written.filter((w) => w.path.startsWith("previous/")).length, 6);
+  });
+});
+
+test("without previous arguments nothing is written under previous/", async () => {
+  const m = await import(asmUrl);
+  await withFixture({}, (fx) => {
+    const res = m.run(fx.args);
+    assert.equal(res.previousVersion, null);
+    assert.equal(fs.existsSync(path.join(fx.args.out, "previous")), false);
+  });
+});
+
+test("previous release: a partial set of --previous-* arguments is refused", async () => {
+  const m = await import(asmUrl);
+  await withPrevious({}, async (fx) => {
+    for (const key of ["previous-tag", "previous-tree", "previous-firmware", "previous-release"]) {
+      const args = { ...fx.args };
+      delete args[key];
+      assert.throws(() => m.run(args), new RegExp(`missing --${key}`), key);
+      const argv = Object.entries(args).flatMap(([k, v]) => [`--${k}`, v]);
+      assert.throws(() => m.parseArgs(argv), new RegExp(`missing --${key}`), key);
+      assert.equal(fs.existsSync(fx.args.out), false);
+    }
+  });
+});
+
+test("previous release: one that is not older is refused", async () => {
+  await withPrevious({ prevTag: "v0.2.0" }, async (fx) => {
+    await refuses(fx, /previous release v0\.2\.0 must be older than v0\.2\.0/);
+  });
+  await withPrevious({ prevTag: "v0.3.0" }, async (fx) => {
+    await refuses(fx, /previous release v0\.3\.0 must be older than v0\.2\.0/);
+  });
+});
+
+test("previous release: a failed firmware check writes nothing", async () => {
+  await withPrevious({}, async (fx) => {
+    fs.appendFileSync(path.join(fx.prev.fw, "omega_stick-0.1.1-full.bin"), "tampered");
+    await refuses(fx, /omega_stick-0\.1\.1-full\.bin does not match/);
+  });
+});
+
+test("previous release: a pre-release, a missing console and a missing file are refused", async () => {
+  await withPrevious({}, async (fx) => {
+    fx.prev.writeRelease({ isPrerelease: true });
+    await refuses(fx, /v0\.1\.1 is a pre-release/);
+  });
+  await withPrevious({}, async (fx) => {
+    fs.rmSync(path.join(fx.prev.tree, "components"), { recursive: true });
+    await refuses(fx, /previous source tree is missing/);
+  });
+  await withPrevious({}, async (fx) => {
+    fs.rmSync(path.join(fx.prev.fw, "latest.json"));
+    await refuses(fx, /missing latest\.json/);
+  });
+});
+
+test("previous release: the main release failing its checks writes nothing either", async () => {
+  await withPrevious({}, async (fx) => {
+    fx.writeRelease({ isPrerelease: true });
+    await refuses(fx, /is a pre-release/);
+  });
+});
