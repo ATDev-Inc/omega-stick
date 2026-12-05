@@ -1637,3 +1637,206 @@ TEST(recalibration_gate_finish_never_leaks_into_the_next_sweep) {
   gate.sweep_stage(Cal::Stage::RANGE_SWEEP);
   CHECK(!gate.take_finish());
 }
+
+// ---- mouse speed by direction -----------------------------------------------
+
+namespace {
+
+// `input()` with the four mouse speed factors set.
+oc::StepInput with_speed(oc::StepInput in, float forward, float back, float left, float right) {
+  in.settings.speed_forward = forward;
+  in.settings.speed_back = back;
+  in.settings.speed_left = left;
+  in.settings.speed_right = right;
+  return in;
+}
+
+// The report a steady stick at (x, y) gives on its second poll (no gesture is
+// pending: the stick was already there on the first sample).
+oc::MouseReport steady(float x, float y, float forward, float back, float left, float right) {
+  oc::MouseState s;
+  oc::mouse_step(s, with_speed(input(x, y, 0), forward, back, left, right));
+  return oc::mouse_step(s, with_speed(input(x, y, 10), forward, back, left, right)).mouse;
+}
+
+} // namespace
+
+TEST(control_speed_each_direction_scales_its_own_side) {
+  // forward is the negative y direction, back positive y, left negative x,
+  // right positive x. Values are chosen away from a whole count.
+  auto r = steady(0.0f, -0.5f, 0.5f, 2.0f, 2.0f, 2.0f); // untrimmed -7
+  CHECK_EQ(r.dy, -3);                                   // -0.5 * 0.5 * 15 = -3.75
+  CHECK_EQ(r.dx, 0);
+  r = steady(0.0f, 0.5f, 0.5f, 2.0f, 0.5f, 0.5f);
+  CHECK_EQ(r.dy, 15); // 0.5 * 2.0 * 15
+  r = steady(-0.6f, 0.0f, 2.0f, 2.0f, 0.25f, 2.0f);
+  CHECK_EQ(r.dx, -2); // -0.6 * 0.25 * 15 = -2.25
+  r = steady(0.4f, 0.0f, 0.25f, 0.25f, 0.25f, 1.5f);
+  CHECK_EQ(r.dx, 9); // 0.4 * 1.5 * 15
+  CHECK_EQ(r.dy, 0);
+}
+
+TEST(control_speed_blends_one_gain_so_the_direction_is_kept) {
+  // Right 1.5 and forward 0.5 on a push to the right and forward: one gain
+  // (0.81 * 1.5 + 0.09 * 0.5) / 0.9 = 1.4 for the whole push.
+  oc::MouseState s;
+  const auto in0 = with_speed(input(0.9f, -0.3f, 0), 0.5f, 1.0f, 1.0f, 1.5f);
+  CHECK_NEAR(oc::detail::direction_gain(in0.settings, 0.9f, -0.3f), 1.4f, 1e-5);
+  oc::mouse_step(s, in0);
+  const auto r =
+      oc::mouse_step(s, with_speed(input(0.9f, -0.3f, 10), 0.5f, 1.0f, 1.0f, 1.5f)).mouse;
+  CHECK_EQ(r.dx, 18); // 18.9 truncated
+  CHECK_EQ(r.dy, -6); // -6.3 truncated
+  // Both components scaled by the same gain: the angle is the input's (3:1)
+  // up to the truncation to whole counts.
+  CHECK(std::fabs(std::atan2(static_cast<float>(-r.dy), static_cast<float>(r.dx)) -
+                  std::atan2(0.3f, 0.9f)) < 0.01f);
+  // Per-component trimming would have given 0.9 * 1.5 and 0.3 * 0.5 here: a
+  // different angle.
+  CHECK(r.dx != 20 && r.dy != -2);
+}
+
+TEST(control_speed_gain_is_one_at_the_origin_and_exact_when_both_axes_agree) {
+  Cal::DeviceSettings st;
+  CHECK_EQ(oc::detail::direction_gain(st, 0.0f, 0.0f), 1.0f);
+  CHECK_EQ(oc::detail::direction_gain(st, 0.3f, -0.7f), 1.0f);
+  st.speed_forward = 0.5f;
+  st.speed_right = 0.5f;
+  CHECK_EQ(oc::detail::direction_gain(st, 0.3f, -0.7f), 0.5f); // right and forward, both 0.5
+  st.speed_right = 2.0f;
+  CHECK_EQ(oc::detail::direction_gain(st, 0.0f, 0.0f), 1.0f); // origin, axes differ
+}
+
+TEST(control_speed_zero_stays_zero_and_a_live_delta_gives_at_least_one_count) {
+  // Untrimmed 0 (0.05 * 15 = 0.75): zero whatever the factor, so the zero band
+  // does not shrink.
+  CHECK_EQ(steady(0.05f, 0.0f, 1.0f, 1.0f, 1.0f, 2.0f).dx, 0);
+  CHECK_EQ(steady(0.0f, -0.05f, 2.0f, 1.0f, 1.0f, 1.0f).dy, 0);
+  // Untrimmed 1 (0.07 * 15 = 1.05) turned down to 0.26 counts: still 1, with
+  // the sign of the push, so the zero band does not grow.
+  CHECK_EQ(steady(0.07f, 0.0f, 1.0f, 1.0f, 1.0f, 0.25f).dx, 1);
+  CHECK_EQ(steady(-0.07f, 0.0f, 1.0f, 1.0f, 0.25f, 1.0f).dx, -1);
+  CHECK_EQ(steady(0.0f, 0.07f, 1.0f, 0.25f, 1.0f, 1.0f).dy, 1);
+  CHECK_EQ(steady(0.0f, -0.07f, 0.25f, 1.0f, 1.0f, 1.0f).dy, -1);
+}
+
+TEST(control_speed_defaults_give_the_same_output_as_before) {
+  for (int xi = -20; xi <= 20; ++xi) {
+    for (int yi = -20; yi <= 20; ++yi) {
+      const float x = static_cast<float>(xi) * 0.05f + 0.013f;
+      const float y = static_cast<float>(yi) * 0.05f - 0.007f;
+      const auto r = steady(x, y, 1.0f, 1.0f, 1.0f, 1.0f);
+      CHECK_EQ(r.dx, expected_delta(x));
+      CHECK_EQ(r.dy, expected_delta(y));
+    }
+  }
+}
+
+TEST(control_speed_clamps_to_127) {
+  const auto r = steady(10.0f, -10.0f, 2.0f, 2.0f, 2.0f, 2.0f);
+  CHECK_EQ(r.dx, 127);
+  CHECK_EQ(r.dy, -127);
+}
+
+TEST(control_speed_does_not_change_what_counts_as_a_nudge_or_as_at_rest) {
+  // The same stick sequences, with and without non-default factors: the
+  // gesture (phase, nudge, buttons, wheel) must match poll for poll.
+  struct Pt {
+    float x, y;
+  };
+  const std::vector<std::vector<Pt>> sequences = {
+      // a fast push forward, held, then released
+      {{0, 0},
+       {0, -0.3f},
+       {0, -0.9f},
+       {0, -0.9f},
+       {0, -0.9f},
+       {0, -0.9f},
+       {0, -0.9f},
+       {0, -0.9f},
+       {0, -0.9f},
+       {0, -0.9f},
+       {0, -0.9f},
+       {0, -0.9f},
+       {0, -0.9f},
+       {0, -0.5f},
+       {0, -0.02f},
+       {0, 0},
+       {0, 0},
+       {0, 0}},
+      // a fast push to the left (scroll), then a slow push right that is no nudge
+      {{0, 0},     {-0.3f, 0}, {-0.9f, 0}, {-0.9f, 0}, {-0.9f, 0}, {-0.9f, 0}, {-0.9f, 0},
+       {-0.9f, 0}, {-0.9f, 0}, {-0.9f, 0}, {-0.9f, 0}, {-0.9f, 0}, {-0.9f, 0}, {0, 0},
+       {0, 0},     {0.1f, 0},  {0.2f, 0},  {0.3f, 0},  {0.4f, 0},  {0.4f, 0}},
+      // a small push that rests on 1 count (0.07 * 15 = 1.05) and a 0.05 one (0 counts)
+      {{0, 0}, {0.07f, 0}, {0.07f, 0}, {0.05f, 0}, {0.05f, 0}, {0, 0}, {0, 0.07f}, {0, 0}},
+  };
+  for (const auto &seq : sequences) {
+    oc::MouseState plain = fresh_mouse();
+    oc::MouseState trimmed = fresh_mouse();
+    int ms = 0;
+    for (const Pt &p : seq) {
+      ms += 10;
+      const auto a = oc::mouse_step(plain, input(p.x, p.y, ms));
+      const auto b =
+          oc::mouse_step(trimmed, with_speed(input(p.x, p.y, ms), 0.4f, 1.8f, 0.3f, 0.7f));
+      CHECK(plain.phase == trimmed.phase);
+      CHECK(plain.nudge == trimmed.nudge);
+      CHECK_EQ(a.mouse.buttons, b.mouse.buttons);
+      CHECK_EQ(a.mouse.wheel, b.mouse.wheel);
+    }
+  }
+}
+
+TEST(control_speed_applies_to_movement_withheld_and_released_after_a_fast_push) {
+  // Same push as control_a_fast_push_that_stops_short..., right turned down to
+  // 0.6: 0.2 -> 1 count (1.8), 0.4 -> 3 counts (3.6), 21 polls in all, and the
+  // movement withheld while the gesture was pending goes out trimmed, not
+  // untrimmed.
+  Poller p;
+  p.settings.speed_right = 0.6f;
+  p.poll(0.2f, 0.0f);
+  p.poll(0.4f, 0.0f);
+  CHECK(p.s.phase == oc::NudgePhase::PENDING);
+  CHECK_EQ(p.s.pending_dx, 1 + 3);
+  for (int k = 0; k < 20; ++k) {
+    p.poll(0.4f, 0.0f);
+  }
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK_EQ(p.button_polls, 0);
+  CHECK_EQ(p.sum_dx, 1 + 21 * 3);
+  CHECK_EQ(p.s.owed_dx, 0);
+}
+
+TEST(control_speed_applies_to_owed_movement_larger_than_one_report) {
+  // As control_a_nudge_does_not_discard_movement_owed_from_before_it, with right
+  // at 1.5: 0.45 -> 6 counts untrimmed, 10 trimmed (10.125), so 30 polls owe 300.
+  Poller p;
+  p.settings.nudge_hold_time = milliseconds(300);
+  p.settings.speed_right = 1.5f;
+  p.hold(0.45f, 0.0f, 30);
+  CHECK_EQ(p.sum_dx, 127);
+  CHECK_EQ(p.s.owed_dx, 30 * 10 - 127);
+  p.poll(1.0f, 0.0f);
+  p.poll(1.0f, 0.0f);
+  CHECK(p.s.nudge == NudgeDirection::RIGHT);
+  CHECK_EQ(p.s.pending_dx, 0);
+  CHECK_EQ(p.s.owed_dx, 30 * 10 - 127); // untouched by the nudge
+  while (p.ms < 1500) {
+    p.poll(0.0f, 0.0f);
+  }
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK_EQ(p.sum_dx, 30 * 10);
+  CHECK_EQ(p.s.owed_dx, 0);
+}
+
+TEST(control_speed_does_not_change_the_xac_report) {
+  oc::XacState plain;
+  oc::XacState trimmed;
+  const auto a = oc::xac_step(plain, input(0.25f, -0.75f, 0));
+  const auto b =
+      oc::xac_step(trimmed, with_speed(input(0.25f, -0.75f, 0), 0.25f, 2.0f, 0.5f, 1.5f));
+  CHECK(b.send_report);
+  CHECK_EQ(a.xac.x, b.xac.x);
+  CHECK_EQ(a.xac.y, b.xac.y);
+}

@@ -117,6 +117,11 @@ public:
   static constexpr std::chrono::milliseconds MIN_NUDGE_TIME{10};
   static constexpr std::chrono::milliseconds MAX_NUDGE_TIME{1000};
 
+  /// Bounds for each of the four mouse speed factors (DeviceSettings::speed_*).
+  /// Enforced by SET_DIRECTION_SPEED and by DeviceSettings::load().
+  static constexpr float MIN_DIRECTION_SPEED = 0.25f;
+  static constexpr float MAX_DIRECTION_SPEED = 2.0f;
+
   // Require coverage of at least half the angular sectors before trusting
   // the range calibration.
   static constexpr int MIN_COVERED_SECTORS = RANGE_SECTORS / 2;
@@ -408,6 +413,22 @@ public:
     bool nudge_enabled{false};
 
     // ------------------------------------------------------------------
+    // Mouse speed by direction
+    // ------------------------------------------------------------------
+    // For a stick that moves the cursor faster one way than another for the
+    // same push. Each factor scales the cursor speed for pushes towards that
+    // side (forward is the negative y direction, back the positive one, left
+    // the negative x direction, right the positive one). 1.0 leaves the speed
+    // as it is. Mouse mode only; the control loop blends the four into one
+    // gain for the whole push, so the direction of movement is kept. A full
+    // push towards a side turned down tops out at that factor times full
+    // speed. Each is within MIN_DIRECTION_SPEED..MAX_DIRECTION_SPEED.
+    float speed_forward{1.0f};
+    float speed_back{1.0f};
+    float speed_left{1.0f};
+    float speed_right{1.0f};
+
+    // ------------------------------------------------------------------
     // Input mode
     // ------------------------------------------------------------------
     InputMode input_mode{InputMode::MOUSE};
@@ -448,6 +469,10 @@ public:
         out << "nudge_hold_time_ms=" << static_cast<float>(settings.nudge_hold_time.count())
             << "\n";
         out << "nudge_enabled=" << (settings.nudge_enabled ? 1 : 0) << "\n";
+        out << "speed_forward=" << settings.speed_forward << "\n";
+        out << "speed_back=" << settings.speed_back << "\n";
+        out << "speed_left=" << settings.speed_left << "\n";
+        out << "speed_right=" << settings.speed_right << "\n";
         out << "input_mode=" << static_cast<float>(static_cast<uint8_t>(settings.input_mode))
             << "\n";
       });
@@ -547,6 +572,16 @@ public:
       } else {
         settings.nudge_enabled = defaults.nudge_enabled;
       }
+
+      // Each speed factor within the range SET_DIRECTION_SPEED enforces; a
+      // missing or bad one takes the default (1.0, no change).
+      const auto speed = [&](const char *key, float fallback) {
+        return get(key, MIN_DIRECTION_SPEED, MAX_DIRECTION_SPEED).value_or(fallback);
+      };
+      settings.speed_forward = speed("speed_forward", defaults.speed_forward);
+      settings.speed_back = speed("speed_back", defaults.speed_back);
+      settings.speed_left = speed("speed_left", defaults.speed_left);
+      settings.speed_right = speed("speed_right", defaults.speed_right);
 
       // Only the defined modes (MOUSE = 0, XAC = 1, as SET_INPUT_MODE).
       const auto mode = get("input_mode", 0.0f, 1.0f);

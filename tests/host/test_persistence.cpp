@@ -255,6 +255,76 @@ TEST(settings_load_replaces_each_bad_value_with_its_default) {
   }
 }
 
+TEST(settings_direction_speed_round_trips_and_defaults_to_one) {
+  OmegaCalibration::DeviceSettings d;
+  CHECK_EQ(d.speed_forward, 1.0f);
+  CHECK_EQ(d.speed_back, 1.0f);
+  CHECK_EQ(d.speed_left, 1.0f);
+  CHECK_EQ(d.speed_right, 1.0f);
+
+  TempDir dir("settings_speed");
+  const auto path = dir.file("omega_settings.cfg");
+  OmegaCalibration::DeviceSettings in;
+  in.speed_forward = 0.5f;
+  in.speed_back = 1.25f;
+  in.speed_left = 0.25f;
+  in.speed_right = 2.0f;
+  std::error_code ec;
+  CHECK(OmegaCalibration::DeviceSettings::save(in, path, ec));
+  OmegaCalibration::DeviceSettings out;
+  CHECK(OmegaCalibration::DeviceSettings::load(out, path, ec));
+  CHECK_NEAR(out.speed_forward, 0.5f, 1e-6);
+  CHECK_NEAR(out.speed_back, 1.25f, 1e-6);
+  CHECK_NEAR(out.speed_left, 0.25f, 1e-6);
+  CHECK_NEAR(out.speed_right, 2.0f, 1e-6);
+}
+
+TEST(settings_direction_speed_missing_key_takes_the_default) {
+  TempDir dir("settings_speed_missing");
+  const auto path = dir.file("omega_settings.cfg");
+  { std::ofstream(path) << "speed_back=0.75\ninput_mode=1\n"; }
+  OmegaCalibration::DeviceSettings s;
+  s.speed_forward = 0.5f; // a missing key restores the default, it does not keep this
+  s.speed_right = 1.5f;
+  std::error_code ec;
+  CHECK(OmegaCalibration::DeviceSettings::load(s, path, ec));
+  CHECK_NEAR(s.speed_back, 0.75f, 1e-6);
+  CHECK_EQ(s.speed_forward, 1.0f);
+  CHECK_EQ(s.speed_left, 1.0f);
+  CHECK_EQ(s.speed_right, 1.0f);
+}
+
+TEST(settings_direction_speed_bad_values_take_the_default_and_leave_the_others) {
+  const char *const keys[] = {"speed_forward", "speed_back", "speed_left", "speed_right"};
+  const char *const bad_values[] = {"nan", "inf", "-inf", "0", "0.24", "2.01", "-1", "1e30"};
+  TempDir dir("settings_speed_bad");
+  const auto path = dir.file("omega_settings.cfg");
+  for (const char *bad_key : keys) {
+    for (const char *bad : bad_values) {
+      {
+        std::ofstream out(path);
+        out << "speed_forward=0.5\nspeed_back=0.6\nspeed_left=0.7\nspeed_right=0.8\n";
+        out << bad_key << "=" << bad << "\n"; // later line wins
+      }
+      OmegaCalibration::DeviceSettings s;
+      std::error_code ec;
+      CHECK(OmegaCalibration::DeviceSettings::load(s, path, ec));
+      const std::string k = bad_key;
+      CHECK_NEAR(s.speed_forward, k == "speed_forward" ? 1.0f : 0.5f, 1e-6);
+      CHECK_NEAR(s.speed_back, k == "speed_back" ? 1.0f : 0.6f, 1e-6);
+      CHECK_NEAR(s.speed_left, k == "speed_left" ? 1.0f : 0.7f, 1e-6);
+      CHECK_NEAR(s.speed_right, k == "speed_right" ? 1.0f : 0.8f, 1e-6);
+    }
+  }
+  // The limits themselves are allowed.
+  { std::ofstream(path) << "speed_forward=0.25\nspeed_right=2\n"; }
+  OmegaCalibration::DeviceSettings s;
+  std::error_code ec;
+  CHECK(OmegaCalibration::DeviceSettings::load(s, path, ec));
+  CHECK_EQ(s.speed_forward, 0.25f);
+  CHECK_EQ(s.speed_right, 2.0f);
+}
+
 TEST(settings_load_rejects_undefined_modes_and_out_of_range_times) {
   TempDir dir("settings_bad2");
   const auto path = dir.file("omega_settings.cfg");

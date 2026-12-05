@@ -292,6 +292,43 @@ inline std::int8_t to_delta(float v) {
   return static_cast<std::int8_t>(i);
 }
 
+// The single gain the four mouse speed factors (DeviceSettings::speed_*) give a
+// push at (jx, jy): each axis picks the factor for the side it points to
+// (forward is negative y, back positive y, left negative x, right positive x)
+// and the two are blended by how much of the push lies along each axis. One
+// gain for the whole vector keeps the direction of movement. 1 at the origin,
+// and exactly the shared factor when the two axes pick the same one (so all
+// factors at 1.0 give exactly 1.0 and the output is the same as before the
+// factors existed).
+inline float direction_gain(const DeviceSettings &settings, float jx, float jy) {
+  const float gx = jx < 0.0f ? settings.speed_left : settings.speed_right;
+  const float gy = jy < 0.0f ? settings.speed_forward : settings.speed_back;
+  if (gx == gy) {
+    return gx;
+  }
+  const float wx = jx * jx;
+  const float wy = jy * jy;
+  const float total = wx + wy;
+  if (!(total > 0.0f)) {
+    return 1.0f;
+  }
+  return (wx * gx + wy * gy) / total;
+}
+
+// The cursor delta for one axis with the gain applied. `untrimmed` is the
+// delta without it. Zero exactly when `untrimmed` is zero (the zero band does
+// not grow or shrink), otherwise at least one count with its sign.
+inline std::int8_t trimmed_delta(std::int8_t untrimmed, float j, float gain) {
+  if (untrimmed == 0) {
+    return 0;
+  }
+  const std::int8_t t = to_delta(j * gain * SENSITIVITY);
+  if (t == 0) {
+    return untrimmed > 0 ? 1 : -1;
+  }
+  return t;
+}
+
 // Shared by both engines: feed the PRE-drift sample to the compensator,
 // count nudges, and ask for a flash save every SAVE_EVERY_N_NUDGES.
 inline void drift_step(CommonState &common, const StepInput &in, float mapped_magnitude,
@@ -473,6 +510,12 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
   const float cur_mag = std::hypot(jx, jy);
   const std::int8_t stick_dx = detail::to_delta(jx * SENSITIVITY);
   const std::int8_t stick_dy = detail::to_delta(jy * SENSITIVITY);
+  // What goes out as cursor movement has the per-direction speed applied. The
+  // gesture logic (nudges, at rest, settling) keeps the untrimmed values above,
+  // so a speed setting never changes what counts as a nudge or as still.
+  const float gain = detail::direction_gain(in.settings, jx, jy);
+  const std::int8_t move_dx = detail::trimmed_delta(stick_dx, jx, gain);
+  const std::int8_t move_dy = detail::trimmed_delta(stick_dy, jy, gain);
 
   // Nudge tuning is read live on every poll, so a console edit
   // (SET_NUDGE_SETTINGS) takes effect at once without needing a restart.
@@ -512,8 +555,8 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
   case NudgePhase::IDLE: {
     // The stick's movement, plus whatever a gesture that was not a nudge
     // withheld (as much as one report holds; the rest follows).
-    const std::int32_t want_dx = s.owed_dx + stick_dx;
-    const std::int32_t want_dy = s.owed_dy + stick_dy;
+    const std::int32_t want_dx = s.owed_dx + move_dx;
+    const std::int32_t want_dy = s.owed_dy + move_dy;
     mouse.dx = detail::clamp_delta(want_dx);
     mouse.dy = detail::clamp_delta(want_dy);
     s.owed_dx = want_dx - mouse.dx;
@@ -521,8 +564,8 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
     break;
   }
   case NudgePhase::PENDING:
-    s.pending_dx += stick_dx;
-    s.pending_dy += stick_dy;
+    s.pending_dx += move_dx;
+    s.pending_dy += move_dy;
     break;
   case NudgePhase::HELD:
     mouse.buttons = static_cast<std::uint8_t>((s.nudge == NudgeDirection::FORWARD ? 0x01 : 0) |
