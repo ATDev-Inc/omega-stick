@@ -1335,6 +1335,23 @@
     v.setFloat32(12, right, true);
     return payload;
   }
+  // The text a speed box shows for a factor: whole percent.
+  function directionSpeedText(factor) {
+    return String(Math.round(factor * 100));
+  }
+  // The factors to send when Apply is clicked. texts: the four boxes' values;
+  // device: the STATE's directionSpeed (or null). A box still showing what the
+  // device reported keeps the device's exact factor, so editing one direction
+  // never rounds another (50.75% shows as 51 but is sent back as 0.5075).
+  function directionSpeedsToApply(texts, device) {
+    const out = {};
+    for (const k of ["forward", "back", "left", "right"]) {
+      const unchanged = device && typeof device[k] === "number" &&
+                        String(texts[k]).trim() === directionSpeedText(device[k]);
+      out[k] = unchanged ? device[k] : parseFloat(texts[k]) / 100;
+    }
+    return out;
+  }
 
   // ---------------------------------------------------------------------
   // Visual calibration (protocol v2, additive). SET_POSITION_STREAM takes a
@@ -2681,7 +2698,8 @@
     encodeSetPositionStream, buildSetPositionStream, parseCalibrationProgress, STAGE_NAME,
     NUDGE_SWITCH_UNSUPPORTED_NOTE, nudgeControls,
     MIN_DIRECTION_SPEED, MAX_DIRECTION_SPEED, directionSpeedError, encodeSetDirectionSpeed,
-    DIRECTION_SPEED_UNSUPPORTED_NOTE, directionSpeedControls,
+    DIRECTION_SPEED_UNSUPPORTED_NOTE, directionSpeedControls, directionSpeedText,
+    directionSpeedsToApply,
   };
   globalThis.OmegaProtocol = OmegaProtocol;
   if (typeof module !== "undefined" && module.exports) module.exports = OmegaProtocol;
@@ -2703,6 +2721,7 @@
       encodeSetManualOffset, encodeSetDeadzoneOverride, encodeSetNudgeSettings, encodeSetInputMode, encodeSetNudgeEnabled, nudgeTimeError,
       encodeSetPositionStream, parseCalibrationProgress,
       nudgeControls, encodeSetDirectionSpeed, directionSpeedError, directionSpeedControls,
+      directionSpeedText, directionSpeedsToApply,
       inspectImage, buildFlashPlan, buildRevertPlan, decideOutcome, CONFIRM_CHECKS, runConfirmCheck, confirmFailureNotice, describeSensorState,
       calibrationNotice, describeCalibrationState,
       revertAvailability, describePrevState, reconnectDeadline, reconnectWaitText, resumesOnReconnect,
@@ -3386,10 +3405,10 @@
       els.nudgeEnabled.checked = s.nudgeEnabled !== false;
 
       if (s.directionSpeed) {
-        els.speedForward.value = String(Math.round(s.directionSpeed.forward * 100));
-        els.speedBack.value = String(Math.round(s.directionSpeed.back * 100));
-        els.speedLeft.value = String(Math.round(s.directionSpeed.left * 100));
-        els.speedRight.value = String(Math.round(s.directionSpeed.right * 100));
+        els.speedForward.value = directionSpeedText(s.directionSpeed.forward);
+        els.speedBack.value = directionSpeedText(s.directionSpeed.back);
+        els.speedLeft.value = directionSpeedText(s.directionSpeed.left);
+        els.speedRight.value = directionSpeedText(s.directionSpeed.right);
       }
 
       els.modeMouseBtn.classList.toggle("active", s.inputMode === INPUT_MODE.MOUSE);
@@ -3584,12 +3603,8 @@
       }
     });
 
-    async function applyDirectionSpeed(percent) {
+    async function applyDirectionSpeed(speeds) {
       if (!transport || busy) return;
-      const speeds = {
-        forward: percent.forward / 100, back: percent.back / 100,
-        left: percent.left / 100, right: percent.right / 100,
-      };
       const err = directionSpeedError(speeds);
       if (err) { logLine("err", err); return; }
       const payload = encodeSetDirectionSpeed(speeds.forward, speeds.back, speeds.left, speeds.right);
@@ -3605,11 +3620,11 @@
         if (transport) setStatus("connected", "Connected");
       }
     }
-    els.applySpeedBtn.addEventListener("click", () => applyDirectionSpeed({
-      forward: parseFloat(els.speedForward.value), back: parseFloat(els.speedBack.value),
-      left: parseFloat(els.speedLeft.value), right: parseFloat(els.speedRight.value),
-    }));
-    els.resetSpeedBtn.addEventListener("click", () => applyDirectionSpeed({ forward: 100, back: 100, left: 100, right: 100 }));
+    els.applySpeedBtn.addEventListener("click", () => applyDirectionSpeed(directionSpeedsToApply({
+      forward: els.speedForward.value, back: els.speedBack.value,
+      left: els.speedLeft.value, right: els.speedRight.value,
+    }, state ? state.directionSpeed : null)));
+    els.resetSpeedBtn.addEventListener("click", () => applyDirectionSpeed({ forward: 1, back: 1, left: 1, right: 1 }));
 
     els.nudgeEnabled.addEventListener("change", async () => {
       const enabled = els.nudgeEnabled.checked;

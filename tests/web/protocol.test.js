@@ -527,6 +527,27 @@ test("directionSpeedControls: hidden with a note when the STATE has no speed fac
                    { hidden: false, disabled: true, note: "" });
 });
 
+test("directionSpeedsToApply: editing one direction keeps another's exact factor", () => {
+  // Forward was applied as 50.75%; the device reports it back as an f32.
+  const sent = P.encodeSetDirectionSpeed(0.5075, 1, 1, 1);
+  const device = {
+    forward: new DataView(sent.buffer).getFloat32(0, true), back: 1, left: 1, right: 1,
+  };
+  assert.equal(P.directionSpeedText(device.forward), "51");
+  // Only Back is edited; Forward still shows the refreshed "51".
+  const texts = { forward: "51", back: "80", left: "100", right: "100" };
+  const speeds = P.directionSpeedsToApply(texts, device);
+  assert.equal(speeds.forward, device.forward);
+  assert.equal(speeds.back, 0.8);
+  const again = P.encodeSetDirectionSpeed(speeds.forward, speeds.back, speeds.left, speeds.right);
+  assert.deepEqual(again.subarray(0, 4), sent.subarray(0, 4));
+  // A box the user changed is sent as typed.
+  assert.equal(P.directionSpeedsToApply({ ...texts, forward: "52" }, device).forward, 0.52);
+  assert.equal(P.directionSpeedsToApply({ ...texts, forward: " 51 " }, device).forward, device.forward);
+  // Without a STATE every box is read as typed.
+  assert.deepEqual(P.directionSpeedsToApply(texts, null), { forward: 0.51, back: 0.8, left: 1, right: 1 });
+});
+
 test("decodeState: 79-byte STATE from older firmware decodes nudgeEnabled as null", () => {
   const s = P.decodeState(statePayload({ hasCenter: true, hasRange: true, mode: 1 }));
   assert.equal(s.nudgeEnabled, null);

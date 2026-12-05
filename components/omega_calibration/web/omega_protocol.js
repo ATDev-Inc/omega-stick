@@ -385,6 +385,23 @@
     v.setFloat32(12, right, true);
     return payload;
   }
+  // The text a speed box shows for a factor: whole percent.
+  function directionSpeedText(factor) {
+    return String(Math.round(factor * 100));
+  }
+  // The factors to send when Apply is clicked. texts: the four boxes' values;
+  // device: the STATE's directionSpeed (or null). A box still showing what the
+  // device reported keeps the device's exact factor, so editing one direction
+  // never rounds another (50.75% shows as 51 but is sent back as 0.5075).
+  function directionSpeedsToApply(texts, device) {
+    const out = {};
+    for (const k of ["forward", "back", "left", "right"]) {
+      const unchanged = device && typeof device[k] === "number" &&
+                        String(texts[k]).trim() === directionSpeedText(device[k]);
+      out[k] = unchanged ? device[k] : parseFloat(texts[k]) / 100;
+    }
+    return out;
+  }
 
   // ---------------------------------------------------------------------
   // Visual calibration (protocol v2, additive). SET_POSITION_STREAM takes a
@@ -1731,7 +1748,8 @@
     encodeSetPositionStream, buildSetPositionStream, parseCalibrationProgress, STAGE_NAME,
     NUDGE_SWITCH_UNSUPPORTED_NOTE, nudgeControls,
     MIN_DIRECTION_SPEED, MAX_DIRECTION_SPEED, directionSpeedError, encodeSetDirectionSpeed,
-    DIRECTION_SPEED_UNSUPPORTED_NOTE, directionSpeedControls,
+    DIRECTION_SPEED_UNSUPPORTED_NOTE, directionSpeedControls, directionSpeedText,
+    directionSpeedsToApply,
   };
   globalThis.OmegaProtocol = OmegaProtocol;
   if (typeof module !== "undefined" && module.exports) module.exports = OmegaProtocol;
