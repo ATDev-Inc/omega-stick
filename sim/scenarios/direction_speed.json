@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "a turned-down forward speed still nudges and moves the cursor up, and out-of-range speeds are refused",
+  "steps": [
+    { "at_ms": 0, "pattern": "calibrate" },
+    { "at_ms": 500, "action": "recalibrate" },
+    { "at_ms": 40000, "expect": { "calibrated": true } },
+    { "at_ms": 40500, "action": "set_nudge_enabled", "value": true },
+    { "at_ms": 40600, "action": "set_direction_speed", "value": { "forward": 0.25 } },
+    { "at_ms": 40700, "action": "set_direction_speed", "value": { "forward": 0.1 }, "expect_reply": "invalid" },
+    { "at_ms": 40800, "action": "set_direction_speed", "value": { "right": 2.5 }, "expect_reply": "invalid" },
+    { "at_ms": 40900, "stick": [0, 0] },
+    { "at_ms": 40950, "expect": { "clicked": "none", "mouse_moved": "none" } },
+
+    { "at_ms": 41000, "stick": [0, 0] },
+    { "at_ms": 41030, "stick": [0, 0.95] },
+    { "at_ms": 41400, "stick": [0, 0.95] },
+    { "at_ms": 41450, "stick": [0, 0] },
+    { "at_ms": 42000, "expect": { "clicked": "left", "mouse_moved": "none" } },
+
+    { "at_ms": 43000, "stick": [0, 0] },
+    { "at_ms": 43020, "stick": [0, 0.4] },
+    { "at_ms": 45000, "stick": [0, 0.4] },
+    { "at_ms": 45020, "stick": [0, 0] },
+    { "at_ms": 45500, "expect": { "clicked": "none", "mouse_moved": "up" } }
+  ]
+}

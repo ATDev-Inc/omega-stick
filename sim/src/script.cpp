@@ -12,7 +12,7 @@ namespace {
 
 constexpr std::array<const char *, 8> kPatterns = {
     "rest", "circle", "calibrate", "nudge_right", "nudge_left", "nudge_up", "nudge_down", "wander"};
-constexpr std::array<const char *, 12> kActions = {"recalibrate",
+constexpr std::array<const char *, 13> kActions = {"recalibrate",
                                                    "save",
                                                    "restart",
                                                    "set_mode",
@@ -23,7 +23,8 @@ constexpr std::array<const char *, 12> kActions = {"recalibrate",
                                                    "fw_info",
                                                    "plant_unusable_calibration",
                                                    "set_nudge_enabled",
-                                                   "finish_calibration"};
+                                                   "finish_calibration",
+                                                   "set_direction_speed"};
 constexpr std::array<const char *, 5> kReplies = {"ok", "busy", "invalid", "unsupported", "error"};
 
 template <typename Arr> bool contains(const Arr &arr, const std::string &s) {
@@ -214,6 +215,35 @@ Step parse_step(const json::Value &s, size_t index) {
         fail(index, "set_nudge_enabled needs value true or false");
       }
       st.text = value->as_bool() ? "on" : "off";
+    } else if (st.name == "set_direction_speed") {
+      if (!value || !value->is_object() || value->size() == 0) {
+        fail(index, "set_direction_speed needs value {\"forward\": n, \"back\": n, \"left\": n, "
+                    "\"right\": n}");
+      }
+      // As set_deadzone: out-of-limit values only when the step expects a refusal.
+      const bool on_purpose = st.expect_reply && *st.expect_reply == "invalid";
+      constexpr std::array<const char *, 4> kKeys = {"forward", "back", "left", "right"};
+      for (const std::string &k : value->keys()) {
+        if (!contains(kKeys, k)) {
+          fail(index, "set_direction_speed value has an unknown key '" + k + "'");
+        }
+      }
+      // A missing key stays at 1.0 (no change in that direction).
+      for (size_t i = 0; i < kKeys.size(); i++) {
+        const json::Value *v = value->find(kKeys[i]);
+        if (!v) {
+          continue;
+        }
+        const std::string what = std::string("set_direction_speed ") + kKeys[i];
+        if (on_purpose) {
+          if (!v->is_number() || !std::isfinite(v->as_number())) {
+            fail(index, what + " must be a number");
+          }
+          st.speeds[i] = v->as_number();
+        } else {
+          st.speeds[i] = number_in(*v, index, what.c_str(), kMinDirectionSpeed, kMaxDirectionSpeed);
+        }
+      }
     } else if (st.name == "set_deadzone") {
       if (!value || !value->is_object() || value->size() == 0) {
         fail(index, "set_deadzone needs value {\"center\": n, \"range\": n}");

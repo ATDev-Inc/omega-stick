@@ -592,6 +592,14 @@ std::string Host::action_reply(const Step &step) {
     // step.text is "on" or "off" (script value true or false).
     return request(type(Msg::SetNudgeEnabled), {static_cast<uint8_t>(step.text == "on" ? 1 : 0)});
   }
+  if (step.name == "set_direction_speed") {
+    std::vector<uint8_t> p;
+    for (const double v : step.speeds) {
+      const auto b = f32_bytes(static_cast<float>(v));
+      p.insert(p.end(), b.begin(), b.end());
+    }
+    return request(type(Msg::SetDirectionSpeed), p);
+  }
   if (step.name == "set_deadzone") {
     uint8_t flags = 0;
     if (step.center) {

@@ -259,6 +259,9 @@ struct MouseState {
   // a nudge that starts before it has drained cannot discard it; it waits
   // through that nudge and goes out when the cursor is given back.
   std::int32_t owed_dx{0}, owed_dy{0};
+  // The fraction of a count the per-direction speed factors cut off the last
+  // poll's movement on each axis, carried to the next (see trimmed_delta).
+  float rem_dx{0.0f}, rem_dy{0.0f};
   // HELD: when the nudge started.
   Clock::time_point nudge_start{};
   // SETTLING: the lowest magnitude seen since the nudge ended, and whether a
@@ -290,6 +293,55 @@ inline std::int8_t to_delta(float v) {
     return -127;
   }
   return static_cast<std::int8_t>(i);
+}
+
+// The single gain the four mouse speed factors (DeviceSettings::speed_*) give a
+// push whose whole-count deltas are (dx, dy): each axis picks the factor for
+// the side it points to (forward is negative y unless INVERT_NUDGE_Y, back the
+// other way, left negative x, right positive x) and the two are blended by how
+// much of the push lies along each axis. One gain for the whole vector, taken
+// from the same truncated deltas the cursor moves by, keeps the direction of
+// movement on average. 1 when both are 0, and exactly the shared factor when the
+// two axes pick the same one (so all factors at 1.0 give exactly 1.0 and the
+// output is the same as before the factors existed).
+inline float direction_gain(const DeviceSettings &settings, float dx, float dy) {
+  const float forward_y = INVERT_NUDGE_Y ? -dy : dy;
+  const float gx = dx < 0.0f ? settings.speed_left : settings.speed_right;
+  const float gy = forward_y < 0.0f ? settings.speed_forward : settings.speed_back;
+  if (gx == gy) {
+    return gx;
+  }
+  const float wx = dx * dx;
+  const float wy = dy * dy;
+  const float total = wx + wy;
+  if (!(total > 0.0f)) {
+    return 1.0f;
+  }
+  return (wx * gx + wy * gy) / total;
+}
+
+// The cursor delta for one axis with the gain applied. `untrimmed` is the
+// whole-count delta without it, `rem` the fraction of a count carried over from
+// earlier polls on this axis. The delta is zero exactly when `untrimmed` is zero
+// (the zero band does not grow or shrink, and the carry is dropped); otherwise
+// it is untrimmed * gain plus the carry, truncated toward zero, and what is cut
+// off is carried to the next poll. So a slow push turned down to a quarter moves
+// one count every four polls instead of every poll. A carry of the opposite sign
+// (the stick crossed over) is dropped first. At gain 1 `untrimmed` is a whole
+// number, the carry stays 0 and the result is `untrimmed`.
+inline std::int8_t trimmed_delta(std::int8_t untrimmed, float gain, float &rem) {
+  if (untrimmed == 0) {
+    rem = 0.0f;
+    return 0;
+  }
+  if ((rem > 0.0f) != (untrimmed > 0) && rem != 0.0f) {
+    rem = 0.0f;
+  }
+  const float total = static_cast<float>(untrimmed) * gain + rem;
+  const std::int8_t move = to_delta(total);
+  // Past the clamp the excess is dropped rather than carried.
+  rem = std::fabs(total) > 127.0f ? 0.0f : total - static_cast<float>(move);
+  return move;
 }
 
 // Shared by both engines: feed the PRE-drift sample to the compensator,
@@ -332,6 +384,8 @@ inline void reset_gesture(MouseState &s, float x, float y, Clock::time_point now
   s.pending_dy = 0;
   s.owed_dx = 0;
   s.owed_dy = 0;
+  s.rem_dx = 0.0f;
+  s.rem_dy = 0.0f;
   s.last_mag = std::hypot(x, y);
   s.last_time = now;
   s.initialised = true;
@@ -473,6 +527,17 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
   const float cur_mag = std::hypot(jx, jy);
   const std::int8_t stick_dx = detail::to_delta(jx * SENSITIVITY);
   const std::int8_t stick_dy = detail::to_delta(jy * SENSITIVITY);
+  // What goes out as cursor movement has the per-direction speed applied. The
+  // gesture logic (nudges, at rest, settling) keeps the untrimmed values above,
+  // so a speed setting never changes what counts as a nudge or as still.
+  const float gain = detail::direction_gain(in.settings, static_cast<float>(stick_dx),
+                                            static_cast<float>(stick_dy));
+  // The carry is worked out on copies and only kept below when the movement it
+  // belongs to is sent or withheld to be sent later, not when a nudge discards it.
+  float rem_dx = s.rem_dx;
+  float rem_dy = s.rem_dy;
+  const std::int8_t move_dx = detail::trimmed_delta(stick_dx, gain, rem_dx);
+  const std::int8_t move_dy = detail::trimmed_delta(stick_dy, gain, rem_dy);
 
   // Nudge tuning is read live on every poll, so a console edit
   // (SET_NUDGE_SETTINGS) takes effect at once without needing a restart.
@@ -508,12 +573,24 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
   out.send_report = true;
   MouseReport &mouse = out.mouse;
 
+  // A held or settling nudge sends no movement, so the fractions of a count it
+  // would have carried are dropped with it, as is any carry from the polls it
+  // withheld while pending (their movement was discarded when it was confirmed).
+  // Otherwise this poll's movement goes out or is withheld, and so is kept.
+  if (s.phase == NudgePhase::HELD || s.phase == NudgePhase::SETTLING) {
+    s.rem_dx = 0.0f;
+    s.rem_dy = 0.0f;
+  } else {
+    s.rem_dx = rem_dx;
+    s.rem_dy = rem_dy;
+  }
+
   switch (s.phase) {
   case NudgePhase::IDLE: {
     // The stick's movement, plus whatever a gesture that was not a nudge
     // withheld (as much as one report holds; the rest follows).
-    const std::int32_t want_dx = s.owed_dx + stick_dx;
-    const std::int32_t want_dy = s.owed_dy + stick_dy;
+    const std::int32_t want_dx = s.owed_dx + move_dx;
+    const std::int32_t want_dy = s.owed_dy + move_dy;
     mouse.dx = detail::clamp_delta(want_dx);
     mouse.dy = detail::clamp_delta(want_dy);
     s.owed_dx = want_dx - mouse.dx;
@@ -521,8 +598,8 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
     break;
   }
   case NudgePhase::PENDING:
-    s.pending_dx += stick_dx;
-    s.pending_dy += stick_dy;
+    s.pending_dx += move_dx;
+    s.pending_dy += move_dy;
     break;
   case NudgePhase::HELD:
     mouse.buttons = static_cast<std::uint8_t>((s.nudge == NudgeDirection::FORWARD ? 0x01 : 0) |

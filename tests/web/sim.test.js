@@ -143,6 +143,8 @@ test("a script with every kind of step is valid", () => {
     { at_ms: 12, action: "set_deadzone", value: { center: 0.1, range: 0.05 } },
     { at_ms: 13, action: "set_deadzone", value: { range: 0.05 } },
     { at_ms: 13, action: "set_nudge_enabled", value: false },
+    { at_ms: 13, action: "set_direction_speed", value: { forward: 0.5, right: 2 } },
+    { at_ms: 13, action: "set_direction_speed", value: { left: 2.5 }, expect_reply: "invalid" },
     { at_ms: 14, expect: {
       calibrated: false, center_max: 0.05, mouse_moved: "none", clicked: "left", mode: "mouse",
       sensor_fault: true, neutral: true, fw_slot: "ota_1", fw_pending: false } },
@@ -203,6 +205,14 @@ test("validateSimScript checks action steps", () => {
   bad(withSteps({ at_ms: 0, action: "set_nudge_enabled", value: "off" }), "set_nudge_enabled");
   bad(withSteps({ at_ms: 0, action: "set_nudge_enabled", value: 0 }), "set_nudge_enabled");
   ok(withSteps({ at_ms: 0, action: "set_nudge_enabled", value: true }));
+  bad(withSteps({ at_ms: 0, action: "set_direction_speed" }), "set_direction_speed");
+  bad(withSteps({ at_ms: 0, action: "set_direction_speed", value: {} }), "set_direction_speed");
+  bad(withSteps({ at_ms: 0, action: "set_direction_speed", value: { up: 1 } }), "up");
+  bad(withSteps({ at_ms: 0, action: "set_direction_speed", value: { forward: 0.1 } }), "forward");
+  bad(withSteps({ at_ms: 0, action: "set_direction_speed", value: { left: 3 } }), "left");
+  bad(withSteps({ at_ms: 0, action: "set_direction_speed", value: { left: "x" }, expect_reply: "invalid" }), "left");
+  ok(withSteps({ at_ms: 0, action: "set_direction_speed", value: { forward: 0.25, back: 2 } }));
+  ok(withSteps({ at_ms: 0, action: "set_direction_speed", value: { left: 3 }, expect_reply: "invalid" }));
   bad(withSteps({ at_ms: 0, action: "set_deadzone" }), "set_deadzone");
   bad(withSteps({ at_ms: 0, action: "set_deadzone", value: {} }), "set_deadzone");
   bad(withSteps({ at_ms: 0, action: "set_deadzone", value: { edge: 1 } }), "edge");

@@ -74,7 +74,7 @@ test("constants match stream_frame.hpp and calibration_service.hpp", () => {
     SET_NUDGE_SETTINGS: 0x53, SET_INPUT_MODE: 0x54, SAVE_TO_FLASH: 0x55,
     START_CALIBRATION: 0x56, RESTART: 0x57, OTA_BEGIN: 0x58, OTA_DATA: 0x59,
     OTA_FINISH: 0x5A, OTA_ABORT: 0x5B, GET_FW_INFO: 0x5C, MARK_VALID: 0x5D,
-    REVERT: 0x5E, GET_DIAGNOSTICS: 0x5F, SET_NUDGE_ENABLED: 0x60, FINISH_CALIBRATION: 0x61, SET_POSITION_STREAM: 0x62,
+    REVERT: 0x5E, GET_DIAGNOSTICS: 0x5F, SET_NUDGE_ENABLED: 0x60, FINISH_CALIBRATION: 0x61, SET_POSITION_STREAM: 0x62, SET_DIRECTION_SPEED: 0x63,
     STATE: 0xD0, CALIBRATION_RESULT: 0xD1, FW_INFO: 0xD2, DIAGNOSTICS: 0xD3, CALIBRATION_PROGRESS: 0xD4,
     OK: 0xDF, ERROR: 0xFE,
   });
@@ -456,7 +456,7 @@ test("decodeState: only one override present", () => {
 
 test("decodeState: short payload throws, longer payload is tolerated", () => {
   const ok = statePayload({ hasCenter: true, hasRange: true, mode: 0 });
-  assert.throws(() => P.decodeState(ok.subarray(0, 78)), /malformed STATE reply \(78 B, expected 79 or 80\)/);
+  assert.throws(() => P.decodeState(ok.subarray(0, 78)), /malformed STATE reply \(78 B, expected 79, 80 or 96\)/);
   const longer = P.decodeState(concat(ok, bytes(1, 0xAA)));
   assert.equal(longer.nudgeTimeMs, 250);
   assert.equal(longer.nudgeEnabled, true);
@@ -471,6 +471,96 @@ test("decodeState: 80-byte layout carries nudge_enabled as the last byte", () =>
   assert.equal(P.decodeState(off).nudgeEnabled, false);
   assert.equal(P.decodeState(off).inputMode, 1);
   assert.equal(P.decodeState(off).nudgeTimeMs, 250);
+});
+
+test("decodeState: 96-byte layout carries the four mouse speed factors after nudge_enabled", () => {
+  const base = statePayload({ hasCenter: false, hasRange: false, mode: 0, nudge: 1 });
+  const full = concat(base, f32le(0.5), f32le(1.25), f32le(0.25), f32le(2));
+  assert.equal(full.length, 96);
+  const s = P.decodeState(full);
+  assert.deepEqual(s.directionSpeed, { forward: 0.5, back: 1.25, left: 0.25, right: 2 });
+  assert.equal(s.nudgeEnabled, true);
+  assert.equal(s.inputMode, 0);
+});
+
+test("decodeState: below 96 bytes directionSpeed is null (79 and 80 byte firmware, 95 B truncation)", () => {
+  assert.equal(P.decodeState(statePayload({ hasCenter: true, hasRange: true, mode: 0 })).directionSpeed, null);
+  assert.equal(P.decodeState(statePayload({ hasCenter: true, hasRange: true, mode: 0, nudge: 1 })).directionSpeed, null);
+  const base = statePayload({ hasCenter: false, hasRange: false, mode: 0, nudge: 1 });
+  const short = concat(base, f32le(0.5), f32le(1.25), f32le(0.25), bytes(0, 0, 0));
+  assert.equal(short.length, 95);
+  assert.equal(P.decodeState(short).directionSpeed, null);
+  // Bytes past 96 are ignored.
+  const longer = concat(base, f32le(1), f32le(1), f32le(1), f32le(1), bytes(7, 7));
+  assert.deepEqual(P.decodeState(longer).directionSpeed, { forward: 1, back: 1, left: 1, right: 1 });
+});
+
+test("encodeSetDirectionSpeed: four f32 LE in the order forward, back, left, right", () => {
+  assert.deepEqual(P.encodeSetDirectionSpeed(0.5, 1.25, 0.25, 2),
+                   concat(f32le(0.5), f32le(1.25), f32le(0.25), f32le(2)));
+  assert.deepEqual(P.buildFrame(5, P.TYPE.SET_DIRECTION_SPEED, P.encodeSetDirectionSpeed(1, 1, 1, 1)).subarray(0, 9),
+                   concat(ascii("TO"), bytes(0x10, 5, 0x63), u32le(16)));
+});
+
+test("directionSpeedError: 0.25 to 2.0 in every direction, finite numbers only", () => {
+  const ok = { forward: 1, back: 1, left: 1, right: 1 };
+  assert.equal(P.directionSpeedError(ok), null);
+  assert.equal(P.directionSpeedError({ ...ok, forward: 0.25, right: 2 }), null);
+  for (const bad of [0.24, 2.01, 0, -1, NaN, Infinity, "1", undefined]) {
+    assert.match(P.directionSpeedError({ ...ok, left: bad }), /25 to 200 percent/);
+  }
+});
+
+test("directionSpeedControls: hidden with a note when the STATE has no speed factors", () => {
+  const speeds = { forward: 1, back: 1, left: 1, right: 1 };
+  const live = { connected: true, busy: false, haveState: true };
+  assert.deepEqual(P.directionSpeedControls({ ...live, directionSpeed: speeds }),
+                   { hidden: false, disabled: false, note: "" });
+  assert.deepEqual(P.directionSpeedControls({ ...live, busy: true, directionSpeed: speeds }),
+                   { hidden: false, disabled: true, note: "" });
+  const old = P.directionSpeedControls({ ...live, directionSpeed: null });
+  assert.equal(old.hidden, true);
+  assert.equal(old.disabled, true);
+  assert.equal(old.note, P.DIRECTION_SPEED_UNSUPPORTED_NOTE);
+  // Before any STATE: shown, disabled, no note.
+  assert.deepEqual(P.directionSpeedControls({ connected: false, busy: false, haveState: false, directionSpeed: null }),
+                   { hidden: false, disabled: true, note: "" });
+});
+
+test("directionSpeedsToApply: editing one direction keeps another's exact factor", () => {
+  // Forward was applied as 50.75%; the device reports it back as an f32.
+  const sent = P.encodeSetDirectionSpeed(0.5075, 1, 1, 1);
+  const device = {
+    forward: new DataView(sent.buffer).getFloat32(0, true), back: 1, left: 1, right: 1,
+  };
+  assert.equal(P.directionSpeedText(device.forward), "51");
+  // Only Back is edited; Forward still shows the refreshed "51".
+  const texts = { forward: "51", back: "80", left: "100", right: "100" };
+  const speeds = P.directionSpeedsToApply(texts, device);
+  assert.equal(speeds.forward, device.forward);
+  assert.equal(speeds.back, 0.8);
+  const again = P.encodeSetDirectionSpeed(speeds.forward, speeds.back, speeds.left, speeds.right);
+  assert.deepEqual(again.subarray(0, 4), sent.subarray(0, 4));
+  // A box the user changed is sent as typed.
+  assert.equal(P.directionSpeedsToApply({ ...texts, forward: "52" }, device).forward, 0.52);
+  assert.equal(P.directionSpeedsToApply({ ...texts, forward: " 51 " }, device).forward, device.forward);
+  // Without a STATE every box is read as typed.
+  assert.deepEqual(P.directionSpeedsToApply(texts, null), { forward: 0.51, back: 0.8, left: 1, right: 1 });
+});
+
+test("directionSpeedsToApply: a box typed in is sent as typed, even when the text is unchanged", () => {
+  // Forward is 99.6%, shown as 100. Typing 100 there must restore 1.0.
+  const sent = P.encodeSetDirectionSpeed(0.996, 1, 1, 1);
+  const device = {
+    forward: new DataView(sent.buffer).getFloat32(0, true), back: 1, left: 1, right: 1,
+  };
+  const texts = { forward: "100", back: "100", left: "100", right: "100" };
+  assert.equal(P.directionSpeedText(device.forward), "100");
+  assert.equal(P.directionSpeedsToApply(texts, device).forward, device.forward);
+  assert.equal(P.directionSpeedsToApply(texts, device, { forward: true }).forward, 1);
+  // Only the box typed in changes.
+  assert.deepEqual(P.directionSpeedsToApply(texts, device, { back: true }),
+                   { forward: device.forward, back: 1, left: 1, right: 1 });
 });
 
 test("decodeState: 79-byte STATE from older firmware decodes nudgeEnabled as null", () => {

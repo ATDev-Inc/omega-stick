@@ -39,6 +39,7 @@
     SET_NUDGE_ENABLED: 0x60,
     FINISH_CALIBRATION: 0x61,
     SET_POSITION_STREAM: 0x62,
+    SET_DIRECTION_SPEED: 0x63,
     STATE: 0xD0,
     CALIBRATION_RESULT: 0xD1,
     FW_INFO: 0xD2,
@@ -194,12 +195,12 @@
     return { id: MODULE_CALIBRATION, how: "missing", versionMismatch: false };
   }
 
-  // Fixed 80-byte STATE struct; see calibration_service.hpp. The trailing u8
+  // Fixed 96-byte STATE struct; see calibration_service.hpp. The trailing u8
   // nudge_enabled is newer than the rest: firmware without the nudge on/off
   // switch sends 79 bytes, which decodes as nudgeEnabled null (nudge clicks
   // are always on there; see nudgeControls). Bytes after it are ignored.
   function decodeState(payload) {
-    if (payload.length < 79) throw new Error("malformed STATE reply (" + payload.length + " B, expected 79 or 80)");
+    if (payload.length < 79) throw new Error("malformed STATE reply (" + payload.length + " B, expected 79, 80 or 96)");
     const v = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
     let o = 0;
     const f32 = () => { const x = v.getFloat32(o, true); o += 4; return x; };
@@ -222,6 +223,13 @@
     s.nudgeTimeMs = u32();
     s.inputMode = u8();
     s.nudgeEnabled = o < payload.length ? u8() !== 0 : null;
+    // The four mouse speed factors are 16 trailing bytes added after the first
+    // release; null below 96 bytes (older firmware cannot set them).
+    if (payload.length >= 96) {
+      s.directionSpeed = { forward: f32(), back: f32(), left: f32(), right: f32() };
+    } else {
+      s.directionSpeed = null;
+    }
     return s;
   }
 
@@ -242,6 +250,22 @@
       tuningDisabled: off,
       applyDisabled: !live || off,
       note: haveState && !known ? NUDGE_SWITCH_UNSUPPORTED_NOTE : "",
+    };
+  }
+
+  // The "Mouse speed by direction" section, for a decoded STATE's
+  // directionSpeed (an object, or null from firmware that does not send it).
+  // Firmware without it cannot answer SET_DIRECTION_SPEED, so the section is
+  // hidden with a note.
+  const DIRECTION_SPEED_UNSUPPORTED_NOTE =
+    "This firmware cannot set the mouse speed by direction. Update the firmware to use it.";
+  function directionSpeedControls({ connected, busy, haveState, directionSpeed }) {
+    const known = !!directionSpeed;
+    const live = !!connected && !busy && !!haveState;
+    return {
+      hidden: !!haveState && !known,
+      disabled: !live || !known,
+      note: haveState && !known ? DIRECTION_SPEED_UNSUPPORTED_NOTE : "",
     };
   }
 
@@ -333,6 +357,53 @@
   }
   function encodeSetNudgeEnabled(enabled) {
     return new Uint8Array([enabled ? 1 : 0]);
+  }
+  // Bounds on each mouse speed factor: the same ones the device enforces
+  // (OmegaCalibration::MIN_DIRECTION_SPEED / MAX_DIRECTION_SPEED).
+  const MIN_DIRECTION_SPEED = 0.25;
+  const MAX_DIRECTION_SPEED = 2.0;
+  // Returns null when every value of {forward, back, left, right} is an
+  // acceptable speed factor, else a plain message.
+  function directionSpeedError(speeds) {
+    for (const k of ["forward", "back", "left", "right"]) {
+      const x = speeds[k];
+      if (typeof x !== "number" || !Number.isFinite(x) || x < MIN_DIRECTION_SPEED || x > MAX_DIRECTION_SPEED) {
+        return "Mouse speed must be from " + Math.round(MIN_DIRECTION_SPEED * 100) + " to " +
+               Math.round(MAX_DIRECTION_SPEED * 100) + " percent in every direction.";
+      }
+    }
+    return null;
+  }
+  // SET_DIRECTION_SPEED: 4 x f32 little-endian, in the order forward, back,
+  // left, right (factors, 1.0 = unchanged).
+  function encodeSetDirectionSpeed(forward, back, left, right) {
+    const payload = new Uint8Array(16);
+    const v = new DataView(payload.buffer);
+    v.setFloat32(0, forward, true);
+    v.setFloat32(4, back, true);
+    v.setFloat32(8, left, true);
+    v.setFloat32(12, right, true);
+    return payload;
+  }
+  // The text a speed box shows for a factor: whole percent.
+  function directionSpeedText(factor) {
+    return String(Math.round(factor * 100));
+  }
+  // The factors to send when Apply is clicked. texts: the four boxes' values;
+  // device: the STATE's directionSpeed (or null); edited: which boxes the user
+  // has typed in since the STATE filled them. A box left alone keeps the
+  // device's exact factor, so editing one direction never rounds another
+  // (50.75% shows as 51 but is sent back as 0.5075). A box typed in is sent as
+  // typed, even when it reads the same as before (99.6% shows as 100, and
+  // typing 100 sends 100).
+  function directionSpeedsToApply(texts, device, edited = {}) {
+    const out = {};
+    for (const k of ["forward", "back", "left", "right"]) {
+      const unchanged = !edited[k] && device && typeof device[k] === "number" &&
+                        String(texts[k]).trim() === directionSpeedText(device[k]);
+      out[k] = unchanged ? device[k] : parseFloat(texts[k]) / 100;
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------
@@ -1347,7 +1418,7 @@
   const SIM_SOURCE_KINDS = ["manual", "pattern", "script"];
   const SIM_REPLIES = ["ok", "busy", "invalid", "unsupported", "error"];
   const SIM_ACTIONS = ["recalibrate", "save", "restart", "set_mode", "set_deadzone", "flash", "revert", "mark_valid", "fw_info",
-    "plant_unusable_calibration", "set_nudge_enabled", "finish_calibration"];
+    "plant_unusable_calibration", "set_nudge_enabled", "finish_calibration", "set_direction_speed"];
   const SIM_SCRIPT_MAX_BYTES = 262144, SIM_SCRIPT_MAX_STEPS = 5000;
   const SIM_MAX_AT_MS = 86400000; // a day
   const SIM_STEP_KEYS = ["stick", "pattern", "fault", "drift", "noise", "next_image", "action", "expect"];
@@ -1554,6 +1625,18 @@
       if (step.value !== "mouse" && step.value !== "xac") add(at + "set_mode needs \"value\": \"mouse\" or \"xac\".");
     } else if (a === "set_nudge_enabled") {
       if (step.value !== true && step.value !== false) add(at + "set_nudge_enabled needs \"value\": true or false.");
+    } else if (a === "set_direction_speed") {
+      const v = step.value;
+      if (!isObj(v)) { add(at + "set_direction_speed needs a \"value\" object with \"forward\", \"back\", \"left\" and/or \"right\"."); return; }
+      const keys = Object.keys(v);
+      if (keys.length === 0) add(at + "set_direction_speed \"value\" needs at least one direction.");
+      for (const k of keys) {
+        if (!["forward", "back", "left", "right"].includes(k)) add(at + "set_direction_speed \"value\" has unknown key \"" + k + "\".");
+        else if (!isNum(v[k])) add(at + "set_direction_speed " + k + " must be a number.");
+        else if (step.expect_reply !== "invalid" && (v[k] < MIN_DIRECTION_SPEED || v[k] > MAX_DIRECTION_SPEED)) {
+          add(at + "set_direction_speed " + k + " must be " + MIN_DIRECTION_SPEED + " to " + MAX_DIRECTION_SPEED + " (or use \"expect_reply\": \"invalid\" to test the refusal).");
+        }
+      }
     } else if (a === "set_deadzone") {
       const v = step.value;
       if (!isObj(v)) { add(at + "set_deadzone needs a \"value\" object with \"center\" and/or \"range\"."); return; }
@@ -1667,6 +1750,9 @@
     MIN_NUDGE_TIME_MS, MAX_NUDGE_TIME_MS, nudgeTimeError,
     encodeSetPositionStream, buildSetPositionStream, parseCalibrationProgress, STAGE_NAME,
     NUDGE_SWITCH_UNSUPPORTED_NOTE, nudgeControls,
+    MIN_DIRECTION_SPEED, MAX_DIRECTION_SPEED, directionSpeedError, encodeSetDirectionSpeed,
+    DIRECTION_SPEED_UNSUPPORTED_NOTE, directionSpeedControls, directionSpeedText,
+    directionSpeedsToApply,
   };
   globalThis.OmegaProtocol = OmegaProtocol;
   if (typeof module !== "undefined" && module.exports) module.exports = OmegaProtocol;
