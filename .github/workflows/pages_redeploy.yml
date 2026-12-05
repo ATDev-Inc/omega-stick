@@ -1,0 +1,137 @@
+name: Redeploy Pages site
+
+# Puts a chosen release on the Pages site (web console, firmware update feed,
+# first-flash page). Use it to pull a bad release: redeploy the earlier one.
+# The tag must be a full release (not a draft or pre-release) with its
+# firmware files attached. The site is assembled from the tag's source tree
+# plus those release files, the same way package_main.yml does after a
+# release. Steps and cautions: docs/firmware-updates.md, "Pulling a bad release".
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to put on the Pages site, for example v0.1.1
+        type: string
+        required: true
+      dry_run:
+        description: Assemble the site and keep it as a run artifact, without deploying
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/actions/deploy-site/**'
+      - '.github/workflows/pages_redeploy.yml'
+      - 'scripts/assemble_site.mjs'
+      - 'scripts/release_feed.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  redeploy:
+    name: Deploy the release to GitHub Pages
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write # publish the site
+      id-token: write # prove to Pages the deploy comes from this workflow
+    environment:
+      name: github-pages
+      url: ${{ steps.site.outputs.page_url }}
+    # Same group as the pages job in package_main.yml, so the two never
+    # overlap. Deploys run one at a time in the order they entered the group;
+    # queue: max keeps up to 100 waiting (first in first out), so a waiting
+    # redeploy is never cancelled by a later one. Each deploy re-checks its
+    # release when its turn comes.
+    concurrency:
+      group: pages
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assemble and deploy
+        id: site
+        uses: ./.github/actions/deploy-site
+        with:
+          tag: ${{ inputs.tag }}
+
+  rehearse:
+    name: Assemble the site without deploying
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assemble
+        uses: ./.github/actions/deploy-site
+        with:
+          tag: ${{ inputs.tag }}
+          deploy: 'false'
+
+  # Picks the oldest and the newest full release, so the list follows the
+  # repository instead of two fixed tags (a bad release is marked pre-release
+  # and drops out). Tags reach the script only through env.
+  pick-releases:
+    name: Pick releases to rebuild
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tags: ${{ steps.pick.outputs.tags }}
+    steps:
+      - name: Pick the oldest and the newest full release
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          set -o pipefail
+          # Paginated, so no release is dropped however many there are.
+          tags="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            | jq -R -s -c '[split("\n")[] | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))]
+                | sort_by(ltrimstr("v") | split(".") | map(tonumber))
+                | if length == 0 then []
+                  elif .[0] == .[-1] then [.[0]]
+                  else [.[0], .[-1]] end')"
+          echo "Rehearsing: ${tags}"
+          echo "tags=${tags}" >> "${GITHUB_OUTPUT}"
+
+  # The oldest full release proves an old layout still rebuilds (v0.1.0 and
+  # v0.1.1 predate site/console-sw.js); the newest proves the current one.
+  # Pull requests from forks only get a read token, which is enough: nothing
+  # here deploys or writes.
+  rehearse-existing:
+    name: Rebuild ${{ matrix.tag }} without deploying
+    needs: pick-releases
+    if: ${{ github.event_name == 'pull_request' && needs.pick-releases.outputs.tags != '[]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.pick-releases.outputs.tags) }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assemble
+        uses: ./.github/actions/deploy-site
+        with:
+          tag: ${{ matrix.tag }}
+          deploy: 'false'

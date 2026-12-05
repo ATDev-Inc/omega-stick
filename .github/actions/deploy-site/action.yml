@@ -1,0 +1,130 @@
+name: Deploy site
+description: >
+  Assemble the Pages site from a release tag's source tree and the firmware
+  files attached to that GitHub release, then deploy it (or keep it as a run
+  artifact). The calling job must already have checked out the repository at
+  the workflow's ref into the workspace root, because scripts/ comes from there.
+
+inputs:
+  tag:
+    description: Release tag to put on the Pages site, for example v0.1.1
+    required: true
+  deploy:
+    description: "'true' deploys to GitHub Pages; 'false' uploads the site as a run artifact instead"
+    required: false
+    default: 'true'
+  release_id:
+    description: >
+      Optional id of the release that started this run. When set, the release
+      found for the tag must have this id, so a release deleted and recreated
+      from its tag is refused.
+    required: false
+    default: ''
+
+outputs:
+  page_url:
+    description: URL of the deployed site (empty when deploy is 'false')
+    value: ${{ steps.deployment.outputs.page_url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the tag looks like a release tag
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+      run: |
+        set -eu
+        if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "Tag '${TAG}' is not of the form vMAJOR.MINOR.PATCH." >&2
+          exit 1
+        fi
+
+    - name: Read the release
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        set -eu
+        gh release view "${TAG}" --json tagName,databaseId,isDraft,isPrerelease,assets > "${RUNNER_TEMP}/release.json"
+
+    - name: Check out the tag's source tree
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: refs/tags/${{ inputs.tag }}
+        path: _tag_tree
+        persist-credentials: false
+        sparse-checkout: |
+          site
+          components/omega_calibration/web
+
+    - name: Download the release's firmware files
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        set -eu
+        # omega_stick-*.bin matches the two versioned images, not
+        # omega_stick.bin or the omega_stick_programmer_* files.
+        gh release download "${TAG}" --dir _release_fw \
+          --pattern latest.json \
+          --pattern manifest.json \
+          --pattern SHA256SUMS \
+          --pattern 'omega_stick-*.bin'
+
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 24
+        package-manager-cache: false # this action publishes; never restore a cache into it
+
+    - name: Assemble the site
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        RELEASE_ID: ${{ inputs.release_id }}
+      run: |
+        set -eu
+        id_args=()
+        if [ -n "${RELEASE_ID}" ]; then
+          id_args=(--release-id "${RELEASE_ID}")
+        fi
+        node scripts/assemble_site.mjs \
+          --tree _tag_tree \
+          --firmware _release_fw \
+          --release "${RUNNER_TEMP}/release.json" \
+          --tag "${TAG}" \
+          --out _site \
+          ${id_args[@]+"${id_args[@]}"}
+        ls -lR _site
+
+    - name: Upload Pages artifact
+      if: ${{ inputs.deploy == 'true' }}
+      uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      with:
+        # One name per attempt: "Re-run failed jobs" after a failed deploy
+        # uploads again in the same run, and deploy-pages rejects two
+        # artifacts called github-pages.
+        name: github-pages-${{ github.run_attempt }}
+        path: _site
+
+    - name: Deploy to GitHub Pages
+      id: deployment
+      if: ${{ inputs.deploy == 'true' }}
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      with:
+        artifact_name: github-pages-${{ github.run_attempt }}
+
+    - name: Keep the site as a run artifact
+      if: ${{ inputs.deploy != 'true' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: site-${{ inputs.tag }}
+        overwrite: true # a re-run attempt uploads the same name again
+        path: _site
+        include-hidden-files: true
+        if-no-files-found: error
+        retention-days: 3

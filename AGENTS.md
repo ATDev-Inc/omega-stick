@@ -50,7 +50,8 @@ node --test "tests/web/*.test.js"
 They check [omega_protocol.js](components/omega_calibration/web/omega_protocol.js)
 against the C++ side, including `tests/protocol/golden_frames.json`, which the
 host tests generate, and cover the console's firmware-update logic and the
-release feed written by [scripts/release_feed.mjs](scripts/release_feed.mjs)
+release feed written by [scripts/release_feed.mjs](scripts/release_feed.mjs),
+and the site built by [scripts/assemble_site.mjs](scripts/assemble_site.mjs)
 (see [tests/web/README.md](tests/web/README.md)). After an intentional protocol change, regenerate it with
 `OMEGA_WRITE_GOLDEN=1 build-host/omega_host_tests`, review the diff, then run
 `node scripts/fuzz_seeds.mjs` to refresh the fuzz seeds and commit both (the
@@ -99,9 +100,20 @@ Every pull request runs:
 
 [package_main.yml](.github/workflows/package_main.yml) does not gate pull
 requests. It builds `main` and every published release; for a full (non-pre)
-release it also builds the merged full-flash image and deploys the GitHub Pages
-site and release feed (see [docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site)).
-Pages is already enabled for this repository, with the `github-pages`
+release it also builds the merged full-flash image, its `feed` job builds the
+release feed and attaches both, then its `pages` job deploys the GitHub Pages site for the
+release's tag with the `deploy-site` composite action
+([.github/actions/deploy-site](.github/actions/deploy-site)), which runs
+[scripts/assemble_site.mjs](scripts/assemble_site.mjs) (see
+[docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site)).
+[pages_redeploy.yml](.github/workflows/pages_redeploy.yml) ("Redeploy Pages
+site") is run by hand to put an earlier full release back on Pages (see
+[Pulling a bad release](docs/firmware-updates.md#pulling-a-bad-release)). On
+pull requests that touch the deploy action or the two scripts it also runs
+`rehearse-existing`, which rebuilds the sites of the oldest and the newest full
+release without deploying; that job is not a required check. Every job that
+deploys holds the `pages` concurrency group (`queue: max`): deploys run one at
+a time in the order they entered it, and none cancels another. Pages is already enabled for this repository, with the `github-pages`
 environment allowing `main` and `v*` tags, so do not change those settings.
 
 Build, static analysis, and host tests should all pass. Prefer an inline
@@ -129,6 +141,7 @@ components/omega_control/     pure, host-tested control-loop logic (nudge clicks
                               recalibration gate) for both modes
 site/                         GitHub Pages landing page, first-flash page (ESP Web Tools) and console service worker, published by package_main.yml
 scripts/                      release_feed.mjs: builds latest.json, manifest.json and SHA256SUMS for the Pages site;
+                              assemble_site.mjs: builds the Pages site for a release tag from its source tree and attached files;
                               fuzz_seeds.mjs: regenerates the golden-derived fuzz seeds
 tests/host/                   desktop unit tests against the real espp code (stubs only for the OTA headers)
 tests/web/, tests/protocol/   Node tests for the console, and the golden frames shared with the host tests
