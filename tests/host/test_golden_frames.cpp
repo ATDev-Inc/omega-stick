@@ -173,6 +173,17 @@ std::string state_fields(const std::vector<uint8_t> &p) {
   o.add("inputMode", std::to_string(p[78]));
   // Trailing u8 added after the first release; null for a 79-byte payload.
   o.add("nudgeEnabled", p.size() > 79 ? std::string(p[79] ? "true" : "false") : "null");
+  // Four trailing f32 added after the nudge switch; null below 96 bytes.
+  if (p.size() >= 96) {
+    Obj d;
+    d.add("forward", num(get_f32(p, 80)));
+    d.add("back", num(get_f32(p, 84)));
+    d.add("left", num(get_f32(p, 88)));
+    d.add("right", num(get_f32(p, 92)));
+    o.add("directionSpeed", d.str());
+  } else {
+    o.add("directionSpeed", "null");
+  }
   return o.str();
 }
 
@@ -336,6 +347,28 @@ std::string build_golden_json() {
                       type_of(Msg::SetNudgeEnabled),
                       {0},
                       Obj().add("enabled", "false").str()});
+  {
+    std::vector<uint8_t> p = f32_payload({0.5f, 1.25f, 0.75f, 2.0f});
+    requests.push_back({"SET_DIRECTION_SPEED", module, type_of(Msg::SetDirectionSpeed), p,
+                        Obj()
+                            .add("forward", num(0.5f))
+                            .add("back", num(1.25f))
+                            .add("left", num(0.75f))
+                            .add("right", num(2.0f))
+                            .str()});
+  }
+  {
+    // Out of range: refused, nothing changes (the GET_STATE_AFTER below shows it).
+    std::vector<uint8_t> p = f32_payload({0.1f, 1.0f, 1.0f, 1.0f});
+    requests.push_back({"SET_DIRECTION_SPEED_OUT_OF_RANGE", module, type_of(Msg::SetDirectionSpeed),
+                        p,
+                        Obj()
+                            .add("forward", num(0.1f))
+                            .add("back", num(1.0f))
+                            .add("left", num(1.0f))
+                            .add("right", num(1.0f))
+                            .str()});
+  }
   requests.push_back({"GET_STATE_AFTER", module, type_of(Msg::GetState), {}, "{}"});
   requests.push_back({"SAVE_TO_FLASH", module, type_of(Msg::SaveToFlash), {}, "{}"});
   requests.push_back({"START_CALIBRATION", module, type_of(Msg::StartCalibration), {}, "{}"});
