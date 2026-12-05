@@ -152,14 +152,6 @@
                                    OK, or ERROR for any other value or
                                    length. Firmware without the switch does
                                    not answer it (see STATE's last byte).
-      0x63 SET_DIRECTION_SPEED    4 x f32 forward, back, left, right (mouse
-                                   speed factors, 0.25 to 2.0, 1.0 = no
-                                   change; forward is -y). Live; SAVE_TO_FLASH
-                                   persists it. Reply: OK, or ERROR for a
-                                   value out of range, not finite, or a
-                                   payload that is not 16 bytes. Firmware
-                                   without it does not answer it (see
-                                   STATE's trailing 16 bytes).
       0x61 FINISH_CALIBRATION     (no payload) -- ends the range sweep early
                                    with the directions covered so far (the
                                    device still needs at least 16 of 32 to
@@ -174,6 +166,14 @@
                                    Firmware before protocol v2 never replies:
                                    the console treats a timeout as "no live
                                    view" and falls back to printed prompts.
+      0x63 SET_DIRECTION_SPEED    4 x f32 forward, back, left, right (mouse
+                                   speed factors, 0.25 to 2.0, 1.0 = no
+                                   change; forward is -y). Live; SAVE_TO_FLASH
+                                   persists it. Reply: OK, or ERROR for a
+                                   value out of range, not finite, or a
+                                   payload that is not 16 bytes. Firmware
+                                   without it does not answer it (see
+                                   STATE's trailing 16 bytes).
       The OTA messages reply ERROR (function_not_supported) if the firmware
       was built without an OTA engine wired in.
       0xD2 FW_INFO  (reply to GET_FW_INFO) -- u8 pending_verify (0/1),
@@ -728,10 +728,11 @@
         </div>
       </fieldset>
 
+      <!-- Outside the fieldset: the fieldset is hidden on firmware without the setting, and the note is what says why. -->
+      <p class="muted" id="directionSpeedNote" style="margin: 0 0 8px;" hidden></p>
       <fieldset id="directionSpeedBox">
         <legend>Mouse speed by direction</legend>
         <p class="muted" style="margin: 0 0 8px;">Use this if the cursor moves faster one way than another for the same push. It applies in mouse mode only. A full push in a direction turned down tops out at that percentage of full speed.</p>
-        <p class="muted" id="directionSpeedNote" style="margin: 0 0 8px;" hidden></p>
         <div class="edit-row">
           <label for="speedForward">Forward (%)</label>
           <input type="number" id="speedForward" step="5" min="25" max="200" value="100" disabled>
