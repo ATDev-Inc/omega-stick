@@ -390,13 +390,16 @@
     return String(Math.round(factor * 100));
   }
   // The factors to send when Apply is clicked. texts: the four boxes' values;
-  // device: the STATE's directionSpeed (or null). A box still showing what the
-  // device reported keeps the device's exact factor, so editing one direction
-  // never rounds another (50.75% shows as 51 but is sent back as 0.5075).
-  function directionSpeedsToApply(texts, device) {
+  // device: the STATE's directionSpeed (or null); edited: which boxes the user
+  // has typed in since the STATE filled them. A box left alone keeps the
+  // device's exact factor, so editing one direction never rounds another
+  // (50.75% shows as 51 but is sent back as 0.5075). A box typed in is sent as
+  // typed, even when it reads the same as before (99.6% shows as 100, and
+  // typing 100 sends 100).
+  function directionSpeedsToApply(texts, device, edited = {}) {
     const out = {};
     for (const k of ["forward", "back", "left", "right"]) {
-      const unchanged = device && typeof device[k] === "number" &&
+      const unchanged = !edited[k] && device && typeof device[k] === "number" &&
                         String(texts[k]).trim() === directionSpeedText(device[k]);
       out[k] = unchanged ? device[k] : parseFloat(texts[k]) / 100;
     }

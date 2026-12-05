@@ -1340,13 +1340,16 @@
     return String(Math.round(factor * 100));
   }
   // The factors to send when Apply is clicked. texts: the four boxes' values;
-  // device: the STATE's directionSpeed (or null). A box still showing what the
-  // device reported keeps the device's exact factor, so editing one direction
-  // never rounds another (50.75% shows as 51 but is sent back as 0.5075).
-  function directionSpeedsToApply(texts, device) {
+  // device: the STATE's directionSpeed (or null); edited: which boxes the user
+  // has typed in since the STATE filled them. A box left alone keeps the
+  // device's exact factor, so editing one direction never rounds another
+  // (50.75% shows as 51 but is sent back as 0.5075). A box typed in is sent as
+  // typed, even when it reads the same as before (99.6% shows as 100, and
+  // typing 100 sends 100).
+  function directionSpeedsToApply(texts, device, edited = {}) {
     const out = {};
     for (const k of ["forward", "back", "left", "right"]) {
-      const unchanged = device && typeof device[k] === "number" &&
+      const unchanged = !edited[k] && device && typeof device[k] === "number" &&
                         String(texts[k]).trim() === directionSpeedText(device[k]);
       out[k] = unchanged ? device[k] : parseFloat(texts[k]) / 100;
     }
@@ -3376,6 +3379,8 @@
     // comment for the exact field order/sizes)
     // ===================================================================
     let state = null; // decoded STATE payload, kept as the form's source of truth
+    // Which speed boxes the user has typed in since the last STATE filled them.
+    const speedEdited = { forward: false, back: false, left: false, right: false };
 
     function renderState(s) {
       fieldEls.center.textContent = s.centerX.toFixed(6) + " / " + s.centerY.toFixed(6);
@@ -3405,6 +3410,7 @@
       els.nudgeEnabled.checked = s.nudgeEnabled !== false;
 
       if (s.directionSpeed) {
+        for (const k of Object.keys(speedEdited)) speedEdited[k] = false;
         els.speedForward.value = directionSpeedText(s.directionSpeed.forward);
         els.speedBack.value = directionSpeedText(s.directionSpeed.back);
         els.speedLeft.value = directionSpeedText(s.directionSpeed.left);
@@ -3620,10 +3626,14 @@
         if (transport) setStatus("connected", "Connected");
       }
     }
+    for (const [k, el] of [["forward", els.speedForward], ["back", els.speedBack],
+                           ["left", els.speedLeft], ["right", els.speedRight]]) {
+      el.addEventListener("input", () => { speedEdited[k] = true; });
+    }
     els.applySpeedBtn.addEventListener("click", () => applyDirectionSpeed(directionSpeedsToApply({
       forward: els.speedForward.value, back: els.speedBack.value,
       left: els.speedLeft.value, right: els.speedRight.value,
-    }, state ? state.directionSpeed : null)));
+    }, state ? state.directionSpeed : null, speedEdited)));
     els.resetSpeedBtn.addEventListener("click", () => applyDirectionSpeed({ forward: 1, back: 1, left: 1, right: 1 }));
 
     els.nudgeEnabled.addEventListener("change", async () => {

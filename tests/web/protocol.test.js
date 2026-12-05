@@ -548,6 +548,21 @@ test("directionSpeedsToApply: editing one direction keeps another's exact factor
   assert.deepEqual(P.directionSpeedsToApply(texts, null), { forward: 0.51, back: 0.8, left: 1, right: 1 });
 });
 
+test("directionSpeedsToApply: a box typed in is sent as typed, even when the text is unchanged", () => {
+  // Forward is 99.6%, shown as 100. Typing 100 there must restore 1.0.
+  const sent = P.encodeSetDirectionSpeed(0.996, 1, 1, 1);
+  const device = {
+    forward: new DataView(sent.buffer).getFloat32(0, true), back: 1, left: 1, right: 1,
+  };
+  const texts = { forward: "100", back: "100", left: "100", right: "100" };
+  assert.equal(P.directionSpeedText(device.forward), "100");
+  assert.equal(P.directionSpeedsToApply(texts, device).forward, device.forward);
+  assert.equal(P.directionSpeedsToApply(texts, device, { forward: true }).forward, 1);
+  // Only the box typed in changes.
+  assert.deepEqual(P.directionSpeedsToApply(texts, device, { back: true }),
+                   { forward: device.forward, back: 1, left: 1, right: 1 });
+});
+
 test("decodeState: 79-byte STATE from older firmware decodes nudgeEnabled as null", () => {
   const s = P.decodeState(statePayload({ hasCenter: true, hasRange: true, mode: 1 }));
   assert.equal(s.nudgeEnabled, null);
