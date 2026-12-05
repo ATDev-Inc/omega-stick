@@ -16,7 +16,7 @@ what each part of the number means and how a release is cut.
   installs the release before it, then links step 3 to the console from that
   same release, so recovering from a bad release does not depend on its
   console. The latest version stays the default.
-  [#TBD](https://github.com/ATDev-Inc/omega-stick/pull/TBD)
+  [#155](https://github.com/ATDev-Inc/omega-stick/pull/155)
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the
   page opens again with no internet, so you can still connect the stick and
