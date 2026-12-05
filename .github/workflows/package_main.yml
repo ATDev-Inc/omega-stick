@@ -112,7 +112,7 @@ jobs:
       run: gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq .tag_name
 
     - name: Attach files to release
-      uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
       if: ${{ github.event.release && github.event.action == 'published' }}
       # Artifacts attached to the build / release. Add e.g.
       # littlefs-flash_args here if a filesystem image is ever added to
@@ -191,7 +191,7 @@ jobs:
           name: merged-image
           path: merged-image
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           package-manager-cache: false # this job publishes; never restore a cache into it
@@ -228,7 +228,7 @@ jobs:
         run: gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq .tag_name
 
       - name: Attach versioned images and feed to the release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ github.event.release.tag_name }}
           files: |
