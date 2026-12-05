@@ -2,9 +2,10 @@
 // release_signoff.mjs: the logic behind the draft-release sign-off flow
 // (issue #143). "Prepare release" builds the firmware from main, creates a
 // draft GitHub release and records what it attached; a person flashes those
-// exact files; publishing the draft is the sign-off; "Publish release" then
-// checks the release still carries exactly the recorded files before the
-// Pages site is deployed. The workflows only call this script.
+// exact files; the "Publish release" workflow (run by that person, which is the
+// sign-off) checks the draft still carries exactly the recorded files, then
+// publishes it. Every Pages deploy checks the published release against the
+// same record again. The workflows only call this script.
 //
 // No dependencies (Node 22 or newer). The pure functions are exported so
 // tests/web/release_signoff.test.js can check them; file I/O is in run().
@@ -15,10 +16,18 @@
 //   app-version --bin build/omega_stick.bin --expect 0.2.0
 //   notes       --version 0.2.0 --changelog CHANGELOG.md --commit <40 hex> \
 //               --repo owner/name --assets dist --out notes.md
-//   check       --release release.json --tag v0.2.0 --tag-commit <40 hex>
+//   check       --stage draft|published --release release.json --tag v0.2.0 \
+//               [--tag-commit <40 hex>]   (required for --stage published)
+//               [--files <dir>]   (the release's files as downloaded: checked
+//               against the record, so the check does not rely on GitHub's
+//               digests alone)
+//   newer-release --tag v0.2.0 --tags tags.txt   (prints a newer full release, or nothing)
 //
-// `check` reads the output of
-//   gh release view TAG --json tagName,databaseId,isDraft,isPrerelease,body,assets
+// `check` reads either the output of
+//   gh release view TAG --json tagName,databaseId,isDraft,isPrerelease,body,assets,targetCommitish
+// or one release object of the REST API (tag_name, id, draft, prerelease,
+// target_commitish, body, assets[].name/size/digest), which is how a draft is
+// read (by id, since a draft has no tag).
 
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -31,6 +40,9 @@ const COMMIT_RE = /^[0-9a-f]{40}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MARKER_NAME = "omega-release-signoff";
 const MARKER_VERSION = "v1";
+// Releases made before the sign-off flow existed have no record to check
+// against. Only these tags are accepted without one.
+export const LEGACY_RELEASES = ["v0.1.0", "v0.1.1"];
 
 // esp_image_header_t (24 bytes) + first esp_image_segment_header_t (8 bytes),
 // then esp_app_desc_t: magic u32, secure_version u32, reserv1 u32[2], version
@@ -148,16 +160,16 @@ export function renderNotes({ version, section, commit, repo, assets }) {
       "",
       "## Hardware sign-off",
       "",
-      "This is a draft. Publishing it is the sign-off that the files below were flashed and tested on a stick.",
+      "This is a draft. Running the \"Publish release\" workflow (Actions) after testing is the sign-off that the files below were flashed and tested on a stick. Do not click \"Publish release\" on this page: the files would be public before they are checked.",
       "",
       `- [ ] First flash of \`omega_stick-${version}-full.bin\` from this release (calibrate afterwards)`,
       `- [ ] Update over USB from the previous release, using the console's file picker with \`omega_stick-${version}.bin\``,
       "- [ ] Slow movements, held positions and rapid direction changes",
-      "- [ ] Sensor unplugged mid-session",
+      "- [ ] With USB unplugged, disconnect the sensor cable, then plug USB in: the stick sends no movement and the console reports the sensor fault. Unplug USB again before reconnecting the sensor (never plug or unplug the sensor cable while the board has power). A sensor failing mid-session is covered by the simulator scenario `sensor_fault_recovers`, not tested on hardware",
       "- [ ] Mouse mode and XAC mode",
       '- [ ] The console\'s "Revert to previous firmware"',
       "",
-      "If anything fails, delete this draft (it was never published and has no tag), fix it on main, and run Prepare release again.",
+      "If anything fails, delete this draft (it was never published and has no tag), fix it on main, and run Prepare release again. Only one draft can exist at a time.",
       "",
       `Commit: [${commit}](https://github.com/${repo}/commit/${commit})`,
       "",
@@ -177,7 +189,7 @@ export function parseMarker(body) {
     throw new Error("release notes have no sign-off record: this release was not made by Prepare release");
   }
   if (found.length > 1) {
-    throw new Error("release notes have more than one sign-off record: delete the release and run Prepare release again");
+    throw new Error("release notes have more than one sign-off record");
   }
   const m = found[0][0].match(
     new RegExp(`^<!--\\s*${MARKER_NAME} ${MARKER_VERSION} (\\{.*\\})\\s*-->$`, "s")
@@ -202,44 +214,135 @@ export function parseMarker(body) {
   return data;
 }
 
-const CHANGED = "the release's files changed after it was prepared: delete it and run Prepare release again";
+const STAGES = ["draft", "published"];
 
-export function checkRelease(release, tag, tagCommit) {
+// One shape for the two ways a release is read: `gh release view --json`
+// (camelCase) and the REST API (snake_case).
+export function normalizeRelease(r) {
+  if (!r || typeof r !== "object") throw new Error("release JSON is not an object");
+  const pick = (a, b) => (r[a] !== undefined ? r[a] : r[b]);
+  return {
+    tagName: pick("tagName", "tag_name"),
+    id: pick("databaseId", "id"),
+    isDraft: pick("isDraft", "draft"),
+    isPrerelease: pick("isPrerelease", "prerelease"),
+    targetCommitish: pick("targetCommitish", "target_commitish"),
+    body: r.body,
+    assets: (Array.isArray(r.assets) ? r.assets : []).map((a) => ({
+      name: a.name,
+      size: a.size,
+      digest: a.digest,
+    })),
+  };
+}
+
+// What to do about a failed check, by stage.
+function advice(stage) {
+  return stage === "draft"
+    ? "the draft was not published: delete it and run Prepare release again, then test again"
+    : 'do not delete the release or its tag: follow "Pulling a bad release" in docs/firmware-updates.md (mark it as a pre-release) and prepare a new patch version';
+}
+
+// Checks a release against its sign-off record. stage "draft": the release must
+// be a draft and its target commit (targetCommitish) is the commit compared.
+// stage "published": a full release whose tag points at `commit`. Releases in
+// LEGACY_RELEASES are accepted without a record at the published stage.
+// `local` (optional): Map of file name -> { size, sha256 } computed from the
+// release's files as downloaded. When given, every recorded file must match it,
+// and GitHub's own digest must match too where GitHub reports one, so the check
+// does not depend on GitHub reporting digests for draft assets.
+export function checkRelease(input, { tag, stage, commit, local }) {
+  if (!STAGES.includes(stage)) throw new Error(`stage must be draft or published, got '${stage}'`);
+  if (!RELEASE_TAG_RE.test(tag || "")) throw new Error(`tag must be vMAJOR.MINOR.PATCH, got '${tag}'`);
+  const release = normalizeRelease(input);
+  const fail = (msg) => {
+    throw new Error(`${msg}: ${advice(stage)}`);
+  };
   if (release.tagName !== tag) {
     throw new Error(`release tag is '${release.tagName}', expected '${tag}'`);
   }
-  if (release.isDraft !== false) {
-    throw new Error(`release ${tag} is still a draft: publish it first (that is the sign-off)`);
+  if (stage === "draft") {
+    if (release.isDraft !== true) {
+      throw new Error(`release ${tag} is not a draft: only the draft made by Prepare release is published by this workflow`);
+    }
+  } else {
+    if (release.isDraft !== false) {
+      throw new Error(`release ${tag} is still a draft: only a published release deploys the site`);
+    }
+    if (release.isPrerelease !== false) {
+      throw new Error(`release ${tag} is marked as a pre-release: only a full release deploys the site`);
+    }
   }
-  if (release.isPrerelease !== false) {
-    throw new Error(`release ${tag} is marked as a pre-release: only a full release deploys the site`);
+  if (stage === "published" && LEGACY_RELEASES.includes(tag)) {
+    const n = (release.assets || []).length;
+    return {
+      version: tag.slice(1),
+      commit: null,
+      files: n,
+      legacy: true,
+      summary: `release ${tag} predates the sign-off flow (allowed by LEGACY_RELEASES): sign-off record and digest check skipped, ${n} files`,
+    };
   }
-  const marker = parseMarker(release.body);
-  if (marker.version !== tag.replace(/^v/, "")) {
-    throw new Error(`sign-off record is for ${marker.version}, not ${tag}: ${CHANGED}`);
+  let marker;
+  try {
+    marker = parseMarker(release.body);
+  } catch (e) {
+    fail(e.message);
   }
-  if (tagCommit !== marker.commit) {
-    throw new Error(
-      `tag ${tag} points at ${tagCommit} but the release was built from ${marker.commit}: delete the release and tag and run Prepare release again`
+  if (marker.version !== tag.slice(1)) {
+    fail(`sign-off record is for ${marker.version}, not ${tag}`);
+  }
+  if (!COMMIT_RE.test(commit || "")) {
+    throw new Error(`${stage === "draft" ? "the draft's target_commitish" : "the tag's commit"} is not a 40 character commit id: '${commit}'`);
+  }
+  if (commit !== marker.commit) {
+    fail(
+      stage === "draft"
+        ? `draft ${tag} targets ${commit} but was built from ${marker.commit}`
+        : `tag ${tag} points at ${commit} but the release was built from ${marker.commit}`
     );
   }
-  const have = new Map((release.assets || []).map((a) => [a.name, a]));
+  const have = new Map(release.assets.map((a) => [a.name, a]));
   for (const [name, rec] of Object.entries(marker.assets)) {
     const a = have.get(name);
-    if (!a) throw new Error(`file ${name} is missing from the release: ${CHANGED}`);
-    if (a.digest !== `sha256:${rec.sha256}`) {
-      throw new Error(`file ${name} has digest ${a.digest}, recorded sha256:${rec.sha256}: ${CHANGED}`);
+    if (!a) fail(`file ${name} is missing from the release`);
+    if (local) {
+      const l = local.get(name);
+      if (!l) fail(`file ${name} was not downloaded from the release`);
+      if (l.sha256 !== rec.sha256) {
+        fail(`file ${name} as downloaded has sha256 ${l.sha256}, recorded ${rec.sha256}`);
+      }
+      if (l.size !== rec.size) fail(`file ${name} as downloaded has size ${l.size}, recorded ${rec.size}`);
     }
-    if (a.size !== rec.size) {
-      throw new Error(`file ${name} has size ${a.size}, recorded ${rec.size}: ${CHANGED}`);
+    if (!local || (a.digest !== undefined && a.digest !== null)) {
+      if (a.digest !== `sha256:${rec.sha256}`) {
+        fail(`file ${name} has digest ${a.digest}, recorded sha256:${rec.sha256}`);
+      }
     }
+    if (a.size !== rec.size) fail(`file ${name} has size ${a.size}, recorded ${rec.size}`);
   }
   for (const name of have.keys()) {
-    if (!(name in marker.assets)) {
-      throw new Error(`file ${name} was added to the release after it was prepared: ${CHANGED}`);
-    }
+    if (!(name in marker.assets)) fail(`file ${name} was added to the release after it was prepared`);
   }
-  return { version: marker.version, commit: marker.commit, files: Object.keys(marker.assets).length };
+  return {
+    version: marker.version,
+    commit: marker.commit,
+    files: Object.keys(marker.assets).length,
+    summary: `${stage} release ${tag} matches its sign-off (${Object.keys(marker.assets).length} files, commit ${marker.commit})`,
+  };
+}
+
+// The newest full release tag in `tags` (one per line) that is newer than
+// `tag`, or "" when there is none. Other tags are ignored.
+export function newerRelease({ tag, tags }) {
+  if (!RELEASE_TAG_RE.test(tag || "")) throw new Error(`tag must be vMAJOR.MINOR.PATCH, got '${tag}'`);
+  let newest = "";
+  for (const t of tags.split(/\r?\n/).map((x) => x.trim())) {
+    if (!RELEASE_TAG_RE.test(t)) continue;
+    if (compareVersions(t.slice(1), tag.slice(1)) <= 0) continue;
+    if (!newest || compareVersions(t.slice(1), newest.slice(1)) > 0) newest = t;
+  }
+  return newest;
 }
 
 export function parseArgs(argv) {
@@ -254,11 +357,18 @@ export function parseArgs(argv) {
     preflight: ["version", "changelog", "tags"],
     "app-version": ["bin", "expect"],
     notes: ["version", "changelog", "commit", "repo", "assets", "out"],
-    check: ["release", "tag", "tag-commit"],
+    check: ["stage", "release", "tag"],
+    "newer-release": ["tag", "tags"],
   }[command];
-  if (!required) throw new Error(`unknown subcommand '${command}' (preflight, app-version, notes, check)`);
+  if (!required) {
+    throw new Error(`unknown subcommand '${command}' (preflight, app-version, notes, check, newer-release)`);
+  }
   for (const req of required) {
     if (!args[req]) throw new Error(`missing --${req}`);
+  }
+  if (command === "check") {
+    if (!STAGES.includes(args.stage)) throw new Error(`--stage must be draft or published, got '${args.stage}'`);
+    if (args.stage === "published" && !args["tag-commit"]) throw new Error("missing --tag-commit");
   }
   return { command, args };
 }
@@ -295,11 +405,22 @@ export function run({ command, args }) {
       return `wrote ${args.out} recording ${assets.length} files`;
     }
     case "check": {
-      checkCommit(args["tag-commit"]);
       const release = JSON.parse(readFileSync(args.release, "utf8"));
-      const r = checkRelease(release, args.tag, args["tag-commit"]);
-      return `release ${args.tag} matches its sign-off (${r.files} files, commit ${r.commit})`;
+      const commit =
+        args.stage === "draft" ? normalizeRelease(release).targetCommitish : args["tag-commit"];
+      let local;
+      if (args.files) {
+        local = new Map();
+        for (const n of readdirSync(args.files)) {
+          if (!statSync(join(args.files, n)).isFile()) continue;
+          const bytes = readFileSync(join(args.files, n));
+          local.set(n, { size: bytes.length, sha256: sha256Hex(bytes) });
+        }
+      }
+      return checkRelease(release, { tag: args.tag, stage: args.stage, commit, local }).summary;
     }
+    case "newer-release":
+      return newerRelease({ tag: args.tag, tags: readFileSync(args.tags, "utf8") });
   }
   throw new Error(`unknown subcommand '${command}'`);
 }

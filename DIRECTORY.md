@@ -149,7 +149,7 @@ console and the firmware files; see
 | [.github/workflows/build.yml](.github/workflows/build.yml) | Firmware build on pull requests |
 | [.github/workflows/package_main.yml](.github/workflows/package_main.yml) | Builds `main` for CI artifacts: firmware, the merged full-flash image and packaged programmers |
 | [.github/workflows/release_prepare.yml](.github/workflows/release_prepare.yml) | "Prepare release" (run by hand on `main`): builds and creates a draft release with every file, a test checklist and a sign-off marker |
-| [.github/workflows/release_publish.yml](.github/workflows/release_publish.yml) | "Publish release" (on publishing the draft): checks the release against the sign-off and deploys the Pages site |
+| [.github/workflows/release_publish.yml](.github/workflows/release_publish.yml) | "Publish release" (run by hand after testing the draft): checks the draft against the sign-off, publishes it and deploys the Pages site |
 | [.github/workflows/size_delta.yml](.github/workflows/size_delta.yml) | Firmware size report on pull requests |
 | [.github/workflows/static_analysis.yml](.github/workflows/static_analysis.yml) | cppcheck |
 | [.github/workflows/security.yml](.github/workflows/security.yml) | gitleaks secret scan and zizmor workflow audit |

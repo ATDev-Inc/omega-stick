@@ -250,9 +250,10 @@ A build without an OTA engine wired in replies ERROR to the OTA messages.
 
 [release_prepare.yml](../.github/workflows/release_prepare.yml) ("Prepare
 release") builds a draft release with a merged full-flash image
-(`idf.py merge-bin`) among its files, and publishing the draft makes
+(`idf.py merge-bin`) among its files, and running
 [release_publish.yml](../.github/workflows/release_publish.yml) ("Publish
-release") deploy <https://atdev-inc.github.io/omega-stick/> (see
+release") after testing publishes the draft and deploys
+<https://atdev-inc.github.io/omega-stick/> (see
 [Cutting a release](#cutting-a-release)):
 
 | Path | Contents |
@@ -284,12 +285,20 @@ and the firmware files attached to that GitHub release (`latest.json`,
 or a pre-release, and checks every firmware file against `SHA256SUMS` and
 against the release's own asset digests, so the site only serves bytes the
 release carries. The composite action
-[.github/actions/deploy-site](../.github/actions/deploy-site) looks up the
-release, checks out the tag, downloads the firmware files, runs the script and
-deploys to Pages. "Prepare release" generates the feed and attaches it and the
-console copy to the draft; "Publish release" first checks the release against
-its recorded sign-off (`scripts/release_signoff.mjs check`), then runs the
-action for the release's tag.
+[.github/actions/deploy-site](../.github/actions/deploy-site) reads the release
+once, finds the commit its tag points at, and checks the release against its
+recorded sign-off (`scripts/release_signoff.mjs check --stage published`) for
+every deploy, including a manual redeploy: a full release whose files were
+replaced after sign-off is refused. `v0.1.0` and `v0.1.1`, made before the
+sign-off existed, are allowed by name (`LEGACY_RELEASES` in the script) and skip
+only the record and digest-against-record part; any other release without a
+record is refused. The action then checks out the verified commit (not the tag
+again), downloads the firmware files, runs the script on the same release data
+and deploys to Pages. "Prepare release" generates the feed and attaches it and
+the console copy to the draft. When the automatic deploy after "Publish
+release" finds a newer full release already live, it skips with a warning
+instead of rolling Pages back; an older release is only deployed by the manual
+"Redeploy Pages site", which is an intentional rollback.
 
 The "Redeploy Pages site" workflow
 ([pages_redeploy.yml](../.github/workflows/pages_redeploy.yml)) runs the same
@@ -316,7 +325,8 @@ they entered the group, and a waiting deploy keeps its place: none cancels
 another. Each deploy re-checks its release when its turn comes, and a release
 marked pre-release or deleted in the meantime (or deleted and recreated) fails
 the check instead of being put back. "Publish release" also passes the id of
-the release that started it. Nothing uploads to or edits a published release.
+the release it published. Nothing uploads to or edits the files of a published
+release.
 
 After one visit with internet, the hosted console also opens with no internet:
 `/console/sw.js` keeps a copy of the console page. It is network first, so
@@ -578,7 +588,7 @@ SHA identifies the exact image.
 ### Cutting a release
 
 A release is built once, as a draft, and a person tests those exact files
-before anyone else can get them. Publishing the draft is the sign-off.
+before anyone else can get them. Running "Publish release" is the sign-off.
 
 1. Open a PR that bumps `version.txt` and turns the `[Unreleased]` section of
    [CHANGELOG.md](../CHANGELOG.md) into `## [MAJOR.MINOR.PATCH] - YYYY-MM-DD`,
@@ -605,25 +615,35 @@ before anyone else can get them. Publishing the draft is the sign-off.
    the draft's notes. Do not build your own: the point is that the binary
    you test is the binary users get.
 5. If something fails, delete the draft. That is safe: it was never published
-   and no tag exists. Fix it on `main` and prepare the release again.
-6. If everything passes, open the draft, click the pencil (Edit), and click the
-   green "Publish release" button at the bottom of the page. That is the
-   sign-off. Publishing creates the tag `vMAJOR.MINOR.PATCH` at the commit that
-   was built. Call out any update that needs a serial flash (a partition table
-   change) at the top of the notes first.
-7. The "Publish release" workflow
-   ([release_publish.yml](../.github/workflows/release_publish.yml)) starts by
-   itself. It checks that the release still carries exactly the files
-   recorded in the notes and that the tag points at the built commit, then
-   deploys the [Pages site](#releases-and-the-pages-site) and checks the live
-   site. Its run must be green. It never builds and never changes the release.
+   and no tag exists. Fix it on `main` and prepare the release again. Only one
+   prepared draft can exist at a time: "Prepare release" refuses to start while
+   one is waiting, so publish or delete it first.
+6. If everything passes, open Actions, choose "Publish release" in the left
+   list, click "Run workflow" and click the green "Run workflow" button (it
+   has no inputs). That is the sign-off. Do not click "Publish release" on the
+   release page: a published release's files are public at once, before any
+   check has run. First call out any update that needs a serial flash (a
+   partition table change) at the top of the draft's notes.
+7. The workflow
+   ([release_publish.yml](../.github/workflows/release_publish.yml)) finds the
+   prepared draft and checks it while it is still private: every file's digest
+   and size against the record in the notes, no file added or missing, and the
+   commit it will be tagged at. Only then does it publish the draft (which
+   creates the tag `vMAJOR.MINOR.PATCH` at the commit that was built) and
+   deploy the [Pages site](#releases-and-the-pages-site), then check the live
+   site. Its run must be green. It never builds and never changes the
+   draft's files. If it refuses, the draft stays private and nothing is
+   deployed: delete the draft, run "Prepare release" again and test again.
 
 Users then update through the console, with the image from the release or the
 console's latest-firmware check.
 
 Do not create the release with GitHub's "Draft a new release" button, or
 publish a tag by hand: a release made that way has no sign-off marker, and the
-"Publish release" workflow refuses it and deploys nothing.
+Pages deploy refuses it and deploys nothing. The same goes for publishing the
+prepared draft on the release page: the files are public by then, and the
+deploy only runs after the fact (the check still refuses a release whose files
+differ from the record).
 
 Release candidates are not supported. The draft step replaces them: the
 firmware is already built and testable before it is public, and a
@@ -651,7 +671,10 @@ line.
    "Run workflow" button. Command line alternative:
    `gh workflow run pages_redeploy.yml -f tag=vX.Y.Z`. The workflow rebuilds the
    site from that tag's source and the firmware files attached to that release,
-   and refuses a draft or a pre-release.
+   and refuses a draft or a pre-release. It also checks the release's sign-off,
+   so it works for a release made by "Prepare release" and "Publish release",
+   and for `v0.1.0` and `v0.1.1` (made before sign-off, allowed by name), and
+   refuses any other release.
 4. **Check it.** The run must be green: it checks the live site itself and is
    only green once Pages serves the release's files (this can take up to 12
    minutes). As a second look, open
@@ -675,8 +698,8 @@ line.
      everything on the board, including calibration and settings, so it is the
      last resort.
 6. **Fix forward.** Prepare a new patch release (see
-   [Cutting a release](#cutting-a-release)). Publishing its draft deploys it
-   normally and moves the feed forward again.
+   [Cutting a release](#cutting-a-release)). Running "Publish release" for its
+   draft deploys it normally and moves the feed forward again.
 
 To rehearse, tick "dry_run" in the Run workflow form: the site is assembled and
 kept as a run artifact, and nothing is deployed. Redeploying `v0.1.0` or

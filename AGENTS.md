@@ -108,12 +108,15 @@ are two workflows. [release_prepare.yml](.github/workflows/release_prepare.yml)
 **draft** release with every file attached and notes carrying a test checklist,
 a table of sha256 digests and a sign-off marker
 ([scripts/release_signoff.mjs](scripts/release_signoff.mjs)). A person flashes
-those files and tests them; publishing the draft is the sign-off.
-[release_publish.yml](.github/workflows/release_publish.yml) ("Publish
-release", on `release: released`) checks the release still carries exactly the
-recorded files and the tag points at the built commit, then deploys the GitHub
-Pages site for the release's tag with the `deploy-site` composite action
-([.github/actions/deploy-site](.github/actions/deploy-site)), which runs
+those files and tests them, then runs the "Publish release" workflow
+([release_publish.yml](.github/workflows/release_publish.yml)), which is the
+sign-off: it checks the draft still carries exactly the recorded files, then
+publishes it and deploys the GitHub Pages site (a release published by hand on
+the web page triggers the same check and deploy on `release: released`). Every
+deploy, including "Redeploy Pages site", goes through the `deploy-site`
+composite action ([.github/actions/deploy-site](.github/actions/deploy-site)),
+which checks the release's sign-off (v0.1.0 and v0.1.1 predate it and are
+allowed by name), checks out the verified commit and runs
 [scripts/assemble_site.mjs](scripts/assemble_site.mjs) (see
 [docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site)).
 It never builds or writes to the release. Do not make a release from the
@@ -253,8 +256,8 @@ espp.
 - **Hardware verification.** There is no hardware test suite. A change to
   sensor reads, HID output, or the calibration sweep cannot be verified by an
   agent. Say so plainly in the PR and describe what a person should test
-  (slow movements, held positions, rapid direction changes, the sensor
-  unplugged mid-session).
+  (slow movements, held positions, rapid direction changes, and the sensor
+  cable disconnected while USB is unplugged, never while the board has power).
 - **Tests.** If you change the calibration store, the console protocol, the
   calibration file format, the control loop, or a driver's register handling,
   add or update a test in the same change. A protocol change updates the C++

@@ -172,31 +172,159 @@ test("renderNotes contains section, table and a marker parseMarker round-trips",
   assert.throws(() => m.renderNotes({ version: "0.2.0", section: "x", commit: COMMIT, repo: "o/r", assets: [] }), /no assets/);
 });
 
-test("checkRelease passes on a consistent release", async () => {
+const PUB = (commit = COMMIT) => ({ tag: "v0.2.0", stage: "published", commit });
+const DRAFT = (commit = COMMIT) => ({ tag: "v0.2.0", stage: "draft", commit });
+
+// The REST API shape of the same release (how a draft is read, by id).
+function restShape(r) {
+  return {
+    id: r.databaseId,
+    tag_name: r.tagName,
+    draft: r.isDraft,
+    prerelease: r.isPrerelease,
+    target_commitish: COMMIT,
+    body: r.body,
+    assets: r.assets,
+  };
+}
+
+test("renderNotes checklist: safe sensor test, simulator scenario, publish from the workflow", async () => {
   const m = await load();
-  const r = m.checkRelease(await releaseJson(), "v0.2.0", COMMIT);
-  assert.deepEqual(r, { version: "0.2.0", commit: COMMIT, files: 2 });
+  const notes = (await releaseJson()).body;
+  assert.doesNotMatch(notes, /unplugged mid-session/);
+  assert.match(notes, /With USB unplugged, disconnect the sensor cable, then plug USB in/);
+  assert.match(notes, /the stick sends no movement and the console reports the sensor fault/);
+  assert.match(notes, /Unplug USB again before reconnecting the sensor/);
+  assert.match(notes, /simulator scenario `sensor_fault_recovers`/);
+  assert.match(notes, /Do not click "Publish release" on this page/);
+  const scenario = path.join(__dirname, "..", "..", "sim", "scenarios", "sensor_fault_recovers.json");
+  assert.ok(fs.existsSync(scenario), "the named simulator scenario must exist");
+  assert.ok(m.renderNotes);
 });
 
-test("checkRelease refusals", async () => {
+test("checkRelease passes on a consistent published release", async () => {
+  const m = await load();
+  const r = m.checkRelease(await releaseJson(), PUB());
+  assert.deepEqual({ ...r, summary: undefined }, { version: "0.2.0", commit: COMMIT, files: 2, summary: undefined });
+  assert.match(r.summary, /published release v0\.2\.0 matches its sign-off/);
+});
+
+test("checkRelease refusals at the published stage point at the runbook and never say delete", async () => {
   const m = await load();
   const base0 = await releaseJson();
-  const bad = async (overrides, tagCommit, re, tag = "v0.2.0") =>
-    assert.throws(() => m.checkRelease({ ...base0, ...overrides }, tag, tagCommit ?? COMMIT), re);
-  await bad({ isDraft: true }, null, /draft/);
+  const bad = async (overrides, commit, re, tag = "v0.2.0") => {
+    let err;
+    try {
+      m.checkRelease({ ...base0, ...overrides }, { tag, stage: "published", commit: commit ?? COMMIT });
+    } catch (e) {
+      err = e;
+    }
+    assert.ok(err, "expected a refusal");
+    assert.match(err.message, re);
+    return err.message;
+  };
+  await bad({ isDraft: true }, null, /still a draft/);
   await bad({ isPrerelease: true }, null, /pre-release/);
   await bad({ tagName: "v0.2.1" }, null, /expected 'v0\.2\.0'/);
-  await bad({ body: "no marker here" }, null, /no sign-off record/);
+  const noMarker = await bad({ body: "no marker here" }, null, /no sign-off record/);
+  assert.match(noMarker, /Pulling a bad release/);
   const base = await releaseJson();
   const marker = base.body.trimEnd().split("\n").pop();
   await bad({ body: base.body + marker + "\n" }, null, /more than one/);
-  await bad({}, OTHER, /points at b{40}.*built from a{40}/);
+  const moved = await bad({}, OTHER, /points at b{40}.*built from a{40}/);
+  assert.match(moved, /do not delete the release or its tag/);
+  assert.match(moved, /Pulling a bad release.*pre-release.*new patch version/);
+  assert.doesNotMatch(moved, /delete it|delete the release and/);
   await bad({ tagName: "v0.3.0" }, null, /sign-off record is for 0\.2\.0, not v0\.3\.0/, "v0.3.0");
   const a = base.assets;
-  await bad({ assets: [{ ...a[0], digest: "sha256:" + "9".repeat(64) }, a[1]] }, null, /omega_stick-0\.2\.0\.bin has digest.*changed after it was prepared/);
+  await bad({ assets: [{ ...a[0], digest: "sha256:" + "9".repeat(64) }, a[1]] }, null, /omega_stick-0\.2\.0\.bin has digest.*Pulling a bad release/);
   await bad({ assets: [{ ...a[0], size: 11 }, a[1]] }, null, /size 11, recorded 10/);
   await bad({ assets: [a[0]] }, null, /omega_stick-0\.2\.0-full\.bin is missing/);
-  await bad({ assets: [...a, { name: "evil.bin", size: 1, digest: "sha256:" + "3".repeat(64) }] }, null, /evil\.bin was added.*Prepare release again/);
+  await bad({ assets: [...a, { name: "evil.bin", size: 1, digest: "sha256:" + "3".repeat(64) }] }, null, /evil\.bin was added.*Pulling a bad release/);
+});
+
+test("checkRelease draft stage: pass and each refusal", async () => {
+  const m = await load();
+  const pub = await releaseJson();
+  const draft = { ...pub, isDraft: true };
+  const ok = m.checkRelease(draft, DRAFT());
+  assert.equal(ok.files, 2);
+  assert.match(ok.summary, /^draft release v0\.2\.0 matches/);
+  const bad = (rel, re, commit = COMMIT) => {
+    let err;
+    try {
+      m.checkRelease(rel, DRAFT(commit));
+    } catch (e) {
+      err = e;
+    }
+    assert.ok(err, "expected a refusal");
+    assert.match(err.message, re);
+    return err.message;
+  };
+  bad(pub, /is not a draft/);
+  const a = draft.assets;
+  const changed = bad({ ...draft, assets: [{ ...a[0], digest: "sha256:" + "9".repeat(64) }, a[1]] }, /omega_stick-0\.2\.0\.bin has digest/);
+  assert.match(changed, /the draft was not published: delete it and run Prepare release again, then test again/);
+  assert.doesNotMatch(changed, /Pulling a bad release/);
+  bad({ ...draft, assets: [...a, { name: "evil.bin", size: 1, digest: "sha256:" + "3".repeat(64) }] }, /evil\.bin was added.*delete it/);
+  bad({ ...draft, assets: [a[0]] }, /omega_stick-0\.2\.0-full\.bin is missing/);
+  bad({ ...draft, assets: [{ ...a[0], size: 11 }, a[1]] }, /size 11, recorded 10/);
+  bad(draft, /targets b{40} but was built from a{40}.*delete it/, OTHER);
+  bad(draft, /not a 40 character commit id/, "main");
+  bad({ ...draft, body: "nothing" }, /no sign-off record.*delete it/);
+});
+
+test("checkRelease reads the gh and the REST shapes alike", async () => {
+  const m = await load();
+  const gh = { ...(await releaseJson()), isDraft: true, targetCommitish: COMMIT };
+  const rest = restShape(gh);
+  const n = m.normalizeRelease(rest);
+  assert.equal(n.tagName, "v0.2.0");
+  assert.equal(n.id, 1);
+  assert.equal(n.isDraft, true);
+  assert.equal(n.targetCommitish, COMMIT);
+  assert.equal(m.checkRelease(rest, DRAFT()).files, 2);
+  assert.equal(m.checkRelease(gh, DRAFT()).files, 2);
+  assert.equal(m.checkRelease({ ...rest, draft: false }, PUB()).files, 2);
+  assert.throws(() => m.checkRelease({ ...rest, draft: false, prerelease: true }, PUB()), /pre-release/);
+  assert.throws(() => m.checkRelease(null, PUB()), /not an object/);
+  assert.throws(() => m.checkRelease(rest, { tag: "v0.2.0", stage: "later", commit: COMMIT }), /stage must be/);
+});
+
+test("legacy releases pass without a marker, others are refused", async () => {
+  const m = await load();
+  assert.deepEqual(m.LEGACY_RELEASES, ["v0.1.0", "v0.1.1"]);
+  const old = (tag) => ({ tagName: tag, databaseId: 5, isDraft: false, isPrerelease: false, body: "old notes", assets: [] });
+  for (const tag of ["v0.1.0", "v0.1.1"]) {
+    const r = m.checkRelease(old(tag), { tag, stage: "published", commit: COMMIT });
+    assert.equal(r.legacy, true);
+    assert.match(r.summary, /predates the sign-off flow.*skipped/);
+  }
+  assert.throws(
+    () => m.checkRelease(old("v0.1.2"), { tag: "v0.1.2", stage: "published", commit: COMMIT }),
+    /no sign-off record.*Pulling a bad release/
+  );
+  // Eligibility still applies to a legacy release.
+  assert.throws(
+    () => m.checkRelease({ ...old("v0.1.1"), isPrerelease: true }, { tag: "v0.1.1", stage: "published", commit: COMMIT }),
+    /pre-release/
+  );
+  // A legacy tag is not a way around the draft stage.
+  assert.throws(
+    () => m.checkRelease({ ...old("v0.1.1"), isDraft: true }, { tag: "v0.1.1", stage: "draft", commit: COMMIT }),
+    /no sign-off record/
+  );
+});
+
+test("newerRelease", async () => {
+  const m = await load();
+  const tags = "v0.1.1\nv0.2.0\nv0.10.0\nnightly\nv0.3.0-rc1\nv0.9.0\n";
+  assert.equal(m.newerRelease({ tag: "v0.2.0", tags }), "v0.10.0");
+  assert.equal(m.newerRelease({ tag: "v0.10.0", tags }), "");
+  assert.equal(m.newerRelease({ tag: "v0.11.0", tags }), "");
+  assert.equal(m.newerRelease({ tag: "v0.1.0", tags: "" }), "");
+  assert.equal(m.newerRelease({ tag: "v0.9.0", tags: "v0.9.0\r\nv0.9.1\r\n" }), "v0.9.1");
+  assert.throws(() => m.newerRelease({ tag: "0.2.0", tags }), /vMAJOR/);
 });
 
 test("CLI: one run per subcommand", async (t) => {
@@ -207,6 +335,7 @@ test("CLI: one run per subcommand", async (t) => {
   const assets = path.join(d, "assets");
   const out = path.join(d, "notes.md");
   const rel = path.join(d, "release.json");
+  const restPath = path.join(d, "draft.json");
   fs.mkdirSync(assets);
   fs.writeFileSync(cl, CHANGELOG);
   fs.writeFileSync(tags, "v0.1.1\n");
@@ -243,15 +372,71 @@ test("CLI: one run per subcommand", async (t) => {
     assets: Object.entries(marker.assets).map(([name, a]) => ({ name, size: a.size, digest: `sha256:${a.sha256}` })),
   };
   fs.writeFileSync(rel, JSON.stringify(release));
-  r = cli("check", "--release", rel, "--tag", "v0.2.0", "--tag-commit", COMMIT);
+  r = cli("check", "--stage", "published", "--release", rel, "--tag", "v0.2.0", "--tag-commit", COMMIT);
   assert.equal(r.status, 0, r.stderr);
-  r = cli("check", "--release", rel, "--tag", "v0.2.0", "--tag-commit", OTHER);
+  r = cli("check", "--stage", "published", "--release", rel, "--tag", "v0.2.0", "--tag-commit", OTHER);
   assert.equal(r.status, 1);
   assert.match(r.stderr, /built from/);
+  r = cli("check", "--stage", "published", "--release", rel, "--tag", "v0.2.0");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /missing --tag-commit/);
+  r = cli("check", "--release", rel, "--tag", "v0.2.0", "--tag-commit", COMMIT);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /missing --stage/);
+
+  // A draft read through the REST API: no --tag-commit, the target is compared.
+  const rest = {
+    id: 1,
+    tag_name: "v0.2.0",
+    draft: true,
+    prerelease: false,
+    target_commitish: COMMIT,
+    body: notes,
+    assets: release.assets,
+  };
+  fs.writeFileSync(restPath, JSON.stringify(rest));
+  r = cli("check", "--stage", "draft", "--release", restPath, "--tag", "v0.2.0");
+  assert.equal(r.status, 0, r.stderr);
+  fs.writeFileSync(restPath, JSON.stringify({ ...rest, target_commitish: OTHER }));
+  r = cli("check", "--stage", "draft", "--release", restPath, "--tag", "v0.2.0");
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /delete it and run Prepare release again/);
+
+  fs.writeFileSync(tags, "v0.1.1\nv0.3.0\n");
+  r = cli("newer-release", "--tag", "v0.2.0", "--tags", tags);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "v0.3.0");
+  r = cli("newer-release", "--tag", "v0.3.0", "--tags", tags);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "");
 
   r = cli("bogus");
   assert.equal(r.status, 1);
   r = cli("notes", "--version", "0.2.0");
   assert.equal(r.status, 1);
   assert.match(r.stderr, /missing --/);
+});
+
+test("check with downloaded files: local hashes decide when GitHub reports no digest", async () => {
+  const { checkRelease } = await load();
+  const commit = "a".repeat(40);
+  const rec = { size: 3, sha256: "b".repeat(64) };
+  const body = `notes
+<!-- omega-release-signoff v1 ${JSON.stringify({ version: "0.2.0", commit, assets: { "x.bin": rec } })} -->`;
+  const release = {
+    tag_name: "v0.2.0", draft: true, prerelease: false, target_commitish: commit, body, id: 1,
+    assets: [{ name: "x.bin", size: 3 }],
+  };
+  const ok = new Map([["x.bin", { ...rec }]]);
+  assert.match(checkRelease(release, { tag: "v0.2.0", stage: "draft", commit, local: ok }).summary, /matches/);
+  // Without the downloaded files, a missing digest is refused.
+  assert.throws(() => checkRelease(release, { tag: "v0.2.0", stage: "draft", commit }), /digest undefined/);
+  // A downloaded file that differs is refused even though GitHub reports no digest.
+  const bad = new Map([["x.bin", { size: 3, sha256: "c".repeat(64) }]]);
+  assert.throws(() => checkRelease(release, { tag: "v0.2.0", stage: "draft", commit, local: bad }), /as downloaded/);
+  // A file not downloaded is refused.
+  assert.throws(() => checkRelease(release, { tag: "v0.2.0", stage: "draft", commit, local: new Map() }), /not downloaded/);
+  // Where GitHub does report a digest, it must match as well.
+  const withDigest = { ...release, assets: [{ name: "x.bin", size: 3, digest: `sha256:${"d".repeat(64)}` }] };
+  assert.throws(() => checkRelease(withDigest, { tag: "v0.2.0", stage: "draft", commit, local: ok }), /has digest/);
 });

@@ -1,20 +1,32 @@
 name: Publish release
 
 # Step two of a release (docs/firmware-updates.md, "Cutting a release").
-# Publishing the draft made by "Prepare release" is the sign-off: a person has
-# flashed its files and worked through the checklist in its notes. This
-# workflow then checks the release still carries exactly the files recorded at
-# preparation and that its tag points at the commit that was built, and
-# deploys the Pages site from it.
+# After a person has flashed the files of the draft made by "Prepare release"
+# and worked through the checklist in its notes, they run this workflow (Actions,
+# "Publish release", Run workflow, no inputs). That is the sign-off.
 #
-# It never builds and never uploads or edits the release, so nothing can change
-# the release's files after the person tested them. A release not made by
-# Prepare release has no sign-off marker and is refused, and not deployed.
+# A published release's files are public from that moment, so the check runs on
+# the DRAFT first: the workflow finds the one prepared draft, checks it by id
+# against the record in its notes (every file's digest and size, no file added
+# or missing, and the commit it will be tagged at), and only then publishes it.
+# If the check fails the draft stays private and nothing is deployed. The tester
+# must not click "Publish release" on the release page, which would make the
+# files downloadable before any check runs.
+#
+# It never builds and never uploads to or edits the files of the release.
+#
+# A release published with GITHUB_TOKEN does not trigger the `released` event
+# (GitHub does not start workflows from events caused by that token), so the
+# dispatch job deploys in the same job. The `released` job covers a release
+# published by hand on the web page anyway, or a pre-release changed back to a
+# full release: it only checks and deploys, as every deploy does (the deploy-site
+# action checks the sign-off and refuses a release without one).
 #
 # `released` fires when a release is published, and when a pre-release is
 # changed to a full release. Drafts and pre-releases do not fire it.
 
 on:
+  workflow_dispatch:
   release:
     types: [released]
 
@@ -34,14 +46,15 @@ jobs:
   # release when its turn comes: one withdrawn in the meantime (marked
   # pre-release or deleted, or deleted and recreated) fails that check instead
   # of being restored.
-  pages:
-    name: Check and deploy to GitHub Pages
+  publish:
+    name: Check the draft, publish it and deploy to GitHub Pages
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     # A hung step must not hold the `pages` lock indefinitely. A normal run
     # takes a few minutes, plus up to 12 for the live-site check.
     timeout-minutes: 30
     permissions:
-      contents: read # read the release and its files
+      contents: write # publish the draft (creates its tag)
       pages: write # publish the site
       id-token: write # prove to Pages the deploy comes from this workflow
     environment:
@@ -62,42 +75,101 @@ jobs:
           node-version: 24
           package-manager-cache: false # this job publishes; never restore a cache into it
 
-      - name: Find the commit the tag points at
-        id: tag
+      - name: Find the prepared draft
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
         run: |
           set -eu
-          ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.type + " " + .object.sha')"
-          type="${ref%% *}"
-          sha="${ref##* }"
-          # An annotated tag points at a tag object; follow it to the commit.
-          if [ "${type}" = "tag" ]; then
-            ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq '.object.type + " " + .object.sha')"
-            type="${ref%% *}"
-            sha="${ref##* }"
-          fi
-          if [ "${type}" != "commit" ]; then
-            echo "Tag ${TAG} does not point at a commit (found ${type})." >&2
+          set -o pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.draft == true and ((.body // "") | contains("<!-- omega-release-signoff"))) | [.id, .tag_name] | @tsv' \
+            > "${RUNNER_TEMP}/drafts.tsv"
+          count="$(wc -l < "${RUNNER_TEMP}/drafts.tsv")"
+          if [ "${count}" -ne 1 ]; then
+            echo "Expected exactly one prepared draft release, found ${count}." >&2
+            echo "Prepare release keeps one draft at a time. Drafts found:" >&2
+            cat "${RUNNER_TEMP}/drafts.tsv" >&2
+            echo "Run Prepare release first, or delete the extra drafts." >&2
             exit 1
           fi
-          echo "Tag ${TAG} points at ${sha}"
-          echo "commit=${sha}" >> "${GITHUB_OUTPUT}"
+          IFS=$'\t' read -r id tag < "${RUNNER_TEMP}/drafts.tsv"
+          echo "Prepared draft ${tag} (release id ${id})"
+          echo "id=${id}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
 
-      - name: Check the release against the sign-off
+      # Still private here. A failure leaves the draft as it is.
+      - name: Check the draft against the sign-off
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event.release.tag_name }}
-          TAG_COMMIT: ${{ steps.tag.outputs.commit }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+          TAG: ${{ steps.draft.outputs.tag }}
         run: |
           set -eu
-          gh release view "${TAG}" --json tagName,databaseId,isDraft,isPrerelease,body,assets > release.json
-          node scripts/release_signoff.mjs check \
-            --release release.json \
+          set -o pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" > "${RUNNER_TEMP}/draft.json"
+          # Download every file of the draft by asset id and hash it here, so
+          # the check does not rely on GitHub reporting digests for a draft.
+          mkdir -p "${RUNNER_TEMP}/draft-files"
+          jq -r '.assets[] | [.id, .name] | @tsv' "${RUNNER_TEMP}/draft.json" > "${RUNNER_TEMP}/draft-assets.tsv"
+          while IFS=$'\t' read -r asset_id name; do
+            case "${name}" in */*|.|..|"") echo "Unexpected asset name '${name}'." >&2; exit 1 ;; esac
+            gh api -H "Accept: application/octet-stream" \
+              "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" \
+              > "${RUNNER_TEMP}/draft-files/${name}"
+          done < "${RUNNER_TEMP}/draft-assets.tsv"
+          if ! node scripts/release_signoff.mjs check \
+            --stage draft \
+            --release "${RUNNER_TEMP}/draft.json" \
             --tag "${TAG}" \
-            --tag-commit "${TAG_COMMIT}"
+            --files "${RUNNER_TEMP}/draft-files"; then
+            echo "The draft was NOT published and stays private. Delete it, run Prepare release again and test the new files." >&2
+            exit 1
+          fi
+
+      # The draft keeps its tag name and target commit; publishing creates the
+      # tag at the target. From here the files are public.
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          set -eu
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false -f make_latest=true --jq '.html_url'
+
+      - name: Assemble and deploy
+        id: site
+        uses: ./.github/actions/deploy-site
+        with:
+          tag: ${{ steps.draft.outputs.tag }}
+          release_id: ${{ steps.draft.outputs.id }}
+          skip_if_older: 'true'
+
+  # A release published on the web page (or a pre-release changed back to a
+  # full one). Its files were public before any check ran, so the deploy-site
+  # action's sign-off check is the only gate: a release without a matching
+  # record, or whose files differ from it, is refused and not deployed.
+  deploy:
+    name: Check and deploy to GitHub Pages
+    if: ${{ github.event_name == 'release' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read # read the release and its files
+      pages: write # publish the site
+      id-token: write # prove to Pages the deploy comes from this workflow
+    environment:
+      name: github-pages
+      url: ${{ steps.site.outputs.page_url }}
+    concurrency:
+      group: pages
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Assemble and deploy
         id: site
@@ -105,3 +177,4 @@ jobs:
         with:
           tag: ${{ github.event.release.tag_name }}
           release_id: ${{ github.event.release.id }}
+          skip_if_older: 'true'

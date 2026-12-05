@@ -251,7 +251,8 @@ There is still no automated hardware test. Anything touching sensor reads, USB
 enumeration, or the calibration sweep's real-world behaviour needs manual
 verification on a board; describe what you did in the PR. When testing input
 behaviour, check more than the happy path: slow movements, held positions,
-rapid direction changes, and the sensor being unplugged mid-session.
+rapid direction changes, and the sensor cable disconnected while USB is
+unplugged (never plug or unplug it while the board has power).
 
 ### Host unit tests
 

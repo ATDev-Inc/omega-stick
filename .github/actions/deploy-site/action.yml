@@ -2,8 +2,10 @@ name: Deploy site
 description: >
   Assemble the Pages site from a release tag's source tree and the firmware
   files attached to that GitHub release, then deploy it (or keep it as a run
-  artifact). The calling job must already have checked out the repository at
-  the workflow's ref into the workspace root, because scripts/ comes from there.
+  artifact). First it checks the release against its recorded sign-off and
+  checks out the commit the tag points at. The calling job must already have
+  checked out the repository at the workflow's ref into the workspace root,
+  because scripts/ comes from there.
 
 inputs:
   tag:
@@ -20,6 +22,14 @@ inputs:
       from its tag is refused.
     required: false
     default: ''
+  skip_if_older:
+    description: >
+      'true' skips assembling and deploying (with a warning, not a failure)
+      when a newer full release exists. The automatic deploys after a release
+      set it; the manual "Redeploy Pages site" does not, so rolling back to an
+      older release stays possible.
+    required: false
+    default: 'false'
 
 outputs:
   page_url:
@@ -40,6 +50,14 @@ runs:
           exit 1
         fi
 
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 24
+        package-manager-cache: false # this action publishes; never restore a cache into it
+
+    # The release is read once. Every later check and the assembly use this
+    # file, so the tag or the assets cannot change between one check and the
+    # next; assemble_site.mjs compares each downloaded file with its digests.
     - name: Read the release
       shell: bash
       env:
@@ -48,12 +66,81 @@ runs:
         GH_REPO: ${{ github.repository }}
       run: |
         set -eu
-        gh release view "${TAG}" --json tagName,databaseId,isDraft,isPrerelease,assets > "${RUNNER_TEMP}/release.json"
+        gh release view "${TAG}" --json tagName,databaseId,isDraft,isPrerelease,body,assets,targetCommitish > "${RUNNER_TEMP}/release.json"
 
-    - name: Check out the tag's source tree
+    - name: Find the commit the tag points at
+      id: tag
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        set -eu
+        ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.type + " " + .object.sha')"
+        type="${ref%% *}"
+        sha="${ref##* }"
+        # An annotated tag points at a tag object; follow it to the commit.
+        if [ "${type}" = "tag" ]; then
+          ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq '.object.type + " " + .object.sha')"
+          type="${ref%% *}"
+          sha="${ref##* }"
+        fi
+        if [ "${type}" != "commit" ]; then
+          echo "Tag ${TAG} does not point at a commit (found ${type})." >&2
+          exit 1
+        fi
+        echo "Tag ${TAG} points at ${sha}"
+        echo "commit=${sha}" >> "${GITHUB_OUTPUT}"
+
+    # Every deploy, including a manual redeploy, needs a release that carries
+    # its recorded sign-off (or is one of the pre-sign-off releases listed in
+    # LEGACY_RELEASES in the script).
+    - name: Check the release against its sign-off
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        TAG_COMMIT: ${{ steps.tag.outputs.commit }}
+      run: |
+        set -eu
+        node scripts/release_signoff.mjs check \
+          --stage published \
+          --release "${RUNNER_TEMP}/release.json" \
+          --tag "${TAG}" \
+          --tag-commit "${TAG_COMMIT}"
+
+    # An older release is only deployed on purpose, by the manual "Redeploy
+    # Pages site" (a rollback). An automatic deploy that finds a newer full
+    # release live skips the rest, so two releases published out of order
+    # cannot roll Pages back.
+    - name: Skip when a newer release is live
+      id: newer
+      if: ${{ inputs.skip_if_older == 'true' }}
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        set -eu
+        set -o pipefail
+        gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+          --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+          > "${RUNNER_TEMP}/full_releases.txt"
+        newer="$(node scripts/release_signoff.mjs newer-release --tag "${TAG}" --tags "${RUNNER_TEMP}/full_releases.txt")"
+        if [ -n "${newer}" ]; then
+          echo "::warning::${newer} is a newer full release and is live, so ${TAG} was not deployed. An older release is only deployed by the manual 'Redeploy Pages site' workflow (an intentional rollback)."
+          echo "skip=true" >> "${GITHUB_OUTPUT}"
+        else
+          echo "skip=false" >> "${GITHUB_OUTPUT}"
+        fi
+
+    # The console comes from the commit that passed the check, not from
+    # whatever the tag points at later.
+    - name: Check out the verified commit's source tree
+      if: ${{ steps.newer.outputs.skip != 'true' }}
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
-        ref: refs/tags/${{ inputs.tag }}
+        ref: ${{ steps.tag.outputs.commit }}
         path: _tag_tree
         persist-credentials: false
         sparse-checkout: |
@@ -61,6 +148,7 @@ runs:
           components/omega_calibration/web
 
     - name: Download the release's firmware files
+      if: ${{ steps.newer.outputs.skip != 'true' }}
       shell: bash
       env:
         TAG: ${{ inputs.tag }}
@@ -76,12 +164,8 @@ runs:
           --pattern SHA256SUMS \
           --pattern 'omega_stick-*.bin'
 
-    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-      with:
-        node-version: 24
-        package-manager-cache: false # this action publishes; never restore a cache into it
-
     - name: Assemble the site
+      if: ${{ steps.newer.outputs.skip != 'true' }}
       shell: bash
       env:
         TAG: ${{ inputs.tag }}
@@ -102,7 +186,7 @@ runs:
         ls -lR _site
 
     - name: Upload Pages artifact
-      if: ${{ inputs.deploy == 'true' }}
+      if: ${{ inputs.deploy == 'true' && steps.newer.outputs.skip != 'true' }}
       uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
       with:
         # One name per attempt: "Re-run failed jobs" after a failed deploy
@@ -113,7 +197,7 @@ runs:
 
     - name: Deploy to GitHub Pages
       id: deployment
-      if: ${{ inputs.deploy == 'true' }}
+      if: ${{ inputs.deploy == 'true' && steps.newer.outputs.skip != 'true' }}
       uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
       with:
         artifact_name: github-pages-${{ github.run_attempt }}
@@ -124,7 +208,7 @@ runs:
     # while it checks. A failure marks the run red but undoes nothing: see
     # docs/firmware-updates.md, "Pulling a bad release".
     - name: Check the live site matches the release
-      if: ${{ inputs.deploy == 'true' }}
+      if: ${{ inputs.deploy == 'true' && steps.newer.outputs.skip != 'true' }}
       shell: bash
       env:
         PAGE_URL: ${{ steps.deployment.outputs.page_url }}
@@ -133,7 +217,7 @@ runs:
         node scripts/verify_site.mjs --site _site --base-url "${PAGE_URL}"
 
     - name: Keep the site as a run artifact
-      if: ${{ inputs.deploy != 'true' }}
+      if: ${{ inputs.deploy != 'true' && steps.newer.outputs.skip != 'true' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: site-${{ inputs.tag }}

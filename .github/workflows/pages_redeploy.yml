@@ -3,7 +3,8 @@ name: Redeploy Pages site
 # Puts a chosen release on the Pages site (web console, firmware update feed,
 # first-flash page). Use it to pull a bad release: redeploy the earlier one.
 # The tag must be a full release (not a draft or pre-release) with its
-# firmware files attached. The site is assembled from the tag's source tree
+# firmware files attached, and must carry its recorded sign-off (v0.1.0 and
+# v0.1.1 predate sign-off and are allowed by name). The site is assembled from the tag's source tree
 # plus those release files, the same way release_publish.yml does after a
 # release. Steps and cautions: docs/firmware-updates.md, "Pulling a bad release".
 
@@ -24,6 +25,7 @@ on:
       - '.github/workflows/pages_redeploy.yml'
       - 'scripts/assemble_site.mjs'
       - 'scripts/release_feed.mjs'
+      - 'scripts/release_signoff.mjs'
       - 'scripts/verify_site.mjs'
 
 permissions:

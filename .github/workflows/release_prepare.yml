@@ -8,12 +8,15 @@ name: Prepare release
 # machine-readable sign-off marker. No tag exists yet and nothing is deployed.
 #
 # A person then flashes exactly those files on a stick and works through the
-# checklist. Publishing the draft is the sign-off; the "Publish release"
-# workflow (release_publish.yml) checks the release still carries exactly these
-# files and deploys the Pages site. It never builds.
+# checklist, and runs the "Publish release" workflow (release_publish.yml),
+# which is the sign-off: it checks the draft still carries exactly these files,
+# publishes it and deploys the Pages site. It never builds. The draft must not
+# be published from the release page, which would make the files public before
+# any check runs.
 #
-# It refuses to run when a release or a draft for the version already exists:
-# delete the draft to prepare again.
+# It refuses to run when a release or a draft for the version already exists,
+# or when any other prepared draft exists (one release in flight at a time):
+# publish or delete the existing draft first.
 
 on:
   workflow_dispatch:
@@ -36,7 +39,10 @@ jobs:
     name: Check the version can be released
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # Write only because a read-only token cannot see draft releases, and the
+      # two draft checks below must fail before a ten-minute build, not after.
+      # This job runs main's own code and writes nothing.
+      contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
       sha: ${{ github.sha }}
@@ -83,6 +89,23 @@ jobs:
           if gh release view "v${VERSION}" > /dev/null 2>&1; then
             echo "A release or draft for v${VERSION} already exists." >&2
             echo "Delete the draft first if you want to prepare it again." >&2
+            exit 1
+          fi
+
+      # One release in flight at a time: "Publish release" publishes the one
+      # prepared draft and refuses when there are several.
+      - name: No other prepared draft exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          set -o pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.draft == true and ((.body // "") | contains("<!-- omega-release-signoff"))) | .tag_name' \
+            > "${RUNNER_TEMP}/drafts.txt"
+          if [ -s "${RUNNER_TEMP}/drafts.txt" ]; then
+            echo "A prepared draft already exists: $(tr '\n' ' ' < "${RUNNER_TEMP}/drafts.txt")" >&2
+            echo "Publish or delete the existing draft first." >&2
             exit 1
           fi
 
@@ -286,16 +309,25 @@ jobs:
           SHA: ${{ needs.check.outputs.sha }}
         run: |
           set -eu
+          set -o pipefail
           tag="v${VERSION}"
-          # Another run may have prepared the same version meanwhile.
+          # Another run may have prepared a draft or this version meanwhile.
           if gh release view "${tag}" > /dev/null 2>&1; then
             echo "A release or draft for ${tag} appeared meanwhile; not creating another." >&2
             exit 1
           fi
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.draft == true and ((.body // "") | contains("<!-- omega-release-signoff"))) | .tag_name' \
+            > "${RUNNER_TEMP}/drafts.txt"
+          if [ -s "${RUNNER_TEMP}/drafts.txt" ]; then
+            echo "A prepared draft appeared meanwhile: $(tr '\n' ' ' < "${RUNNER_TEMP}/drafts.txt")" >&2
+            echo "Publish or delete the existing draft first." >&2
+            exit 1
+          fi
           # A draft has no tag; publishing it creates the tag at --target.
-          gh release create "${tag}" --draft --target "${SHA}" --title "${tag}" --notes-file notes.md
-          gh release upload "${tag}" _release/*
-          url="$(gh release view "${tag}" --json url --jq .url)"
+          # The files are passed to this command so the CLI uploads them to the
+          # release it just created, not to whatever the tag resolves to later.
+          url="$(gh release create "${tag}" _release/* --draft --target "${SHA}" --title "${tag}" --notes-file notes.md)"
           echo "Draft release: ${url}"
           echo "url=${url}" >> "${GITHUB_OUTPUT}"
 
@@ -307,5 +339,7 @@ jobs:
           {
             echo "### Draft release v${VERSION} is ready"
             echo
-            echo "[Open the draft](${URL}), flash its files on a stick and work through the checklist in its notes. Publish it only if everything passes; delete it to start again."
+            echo "[Open the draft](${URL}), flash its files on a stick and work through the checklist in its notes."
+            echo
+            echo "If everything passes, run the **Publish release** workflow (Actions, Publish release, Run workflow). It checks the draft, publishes it and deploys the site. Do not click Publish on the release page: the files would be public before they are checked. If anything fails, delete the draft and prepare again."
           } >> "${GITHUB_STEP_SUMMARY}"
