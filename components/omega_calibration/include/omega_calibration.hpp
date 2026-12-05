@@ -251,6 +251,17 @@ public:
     float min_x{0.0f}, max_x{0.0f}, min_y{0.0f}, max_y{0.0f};
     uint32_t covered_mask{0}; ///< bit i set: sector i is covered (RANGE_SECTOR_MIN_SAMPLES)
     std::array<float, RANGE_SECTORS> sector_max_radius{}; ///< 0 = no sample yet
+    /// Stage 0 only: output_x/output_y are meaningful (see MappedOutput).
+    bool output_valid{false};
+    /// The live calibration's mapped stick position, normalized [-1, +1]:
+    /// the same values the control loop acts on. Not raw sensor units.
+    float output_x{0.0f}, output_y{0.0f};
+  };
+
+  /// A mapped (calibrated, deadzoned) stick position, normalized [-1, +1],
+  /// as espp::Joystick::x()/y() return it.
+  struct MappedOutput {
+    float x{0.0f}, y{0.0f};
   };
 
   /// Receives progress reports (see Config::progress).
@@ -312,15 +323,23 @@ public:
   /// A stage-0 (LIVE) report of a raw reading taken outside a sweep, for a
   /// live position display. `center`, when given, is the live calibration:
   /// its effective center (measured center plus manual offset) and noise
-  /// radius are reported with center_valid set.
+  /// radius are reported with center_valid set. `output`, when given with a
+  /// valid read, is the live calibration's mapped position, reported with
+  /// output_valid set; pass it only once the stick has a usable calibration.
   static Progress live_progress(bool raw_valid, float raw_x, float raw_y,
-                                const CenterResult *center = nullptr) {
+                                const CenterResult *center = nullptr,
+                                const MappedOutput *output = nullptr) {
     Progress p;
     p.stage = Stage::LIVE;
     p.raw_valid = raw_valid;
     if (raw_valid) {
       p.raw_x = raw_x;
       p.raw_y = raw_y;
+      if (output) {
+        p.output_valid = true;
+        p.output_x = output->x;
+        p.output_y = output->y;
+      }
     }
     if (center) {
       p.center_valid = true;

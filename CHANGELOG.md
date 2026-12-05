@@ -35,6 +35,13 @@ what each part of the number means and how a release is cut.
   working; the console falls back to the printed prompts when the firmware
   does not stream progress.
   ([#103](https://github.com/ATDev-Inc/omega-stick/pull/103))
+- **The live view shows the calibrated position once the stick is
+  calibrated.** Outside a calibration, the dot now shows where the stick is
+  after calibration: it stays in the middle inside the deadzone and reaches
+  the outer ring at full deflection, so you can check your deadzone and range
+  by eye. During a calibration, and on a stick that has never been calibrated,
+  the dot still shows the raw sensor reading, as before. Firmware without this
+  change keeps showing the raw reading.
 - **Keep your own copy of the console.** The console has a new "Save a copy of
   this page" button that downloads it as `omega_stick_console.html`, a single
   file that opens from your computer with no internet and connects to the

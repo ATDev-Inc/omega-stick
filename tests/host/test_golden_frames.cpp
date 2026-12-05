@@ -231,6 +231,11 @@ std::string progress_fields(const std::vector<uint8_t> &p) {
     sectors += (i ? "," : "") + f32_at(51 + i * 4);
   }
   o.add("sectors", sectors + "]");
+  const size_t out_at = 51 + count * 4;
+  const bool has_output = p.size() >= out_at + 8;
+  o.add("outputValid", has_output && (flags & 0x10) ? "true" : "false");
+  o.add("outputX", has_output ? f32_at(out_at) : num(0.0f));
+  o.add("outputY", has_output ? f32_at(out_at + 4) : num(0.0f));
   return o.str();
 }
 
@@ -451,10 +456,12 @@ std::string build_golden_json() {
     replies.push_back({"CALIBRATION_PROGRESS_SWEEP", frame->type, frame->module, sent,
                        progress_fields(frame->payload)});
   }
-  // ... and a live position (stage 0) on the SET_POSITION_STREAM lease above.
+  // ... and a live position (stage 0) on the SET_POSITION_STREAM lease above,
+  // with the calibrated (mapped) output.
   {
     const auto center = store.center();
-    const auto live = espp::OmegaCalibration::live_progress(true, 14.0f, -2.5f, &center);
+    const espp::OmegaCalibration::MappedOutput output{0.375f, -0.625f};
+    const auto live = espp::OmegaCalibration::live_progress(true, 14.0f, -2.5f, &center, &output);
     sent.clear();
     CHECK(service.notify_position(live, std::chrono::steady_clock::now()));
     const auto frame = support::decode_one(sent);

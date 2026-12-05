@@ -660,9 +660,11 @@ std::string boot(Host &host, int reset_reason) {
           std::chrono::nanoseconds(espp::CalibrationService::POSITION_STREAM_PERIOD).count();
       if (calibration.position_stream_active()) {
         const espp::OmegaCalibration::CenterResult live_center = store.center();
+        const espp::OmegaCalibration::MappedOutput live_output{sample.x, sample.y};
+        const bool calibrated = !needs_calibration.load();
         calibration.notify_position(espp::OmegaCalibration::live_progress(
-            sample.read_ok, sample.raw_x, sample.raw_y,
-            needs_calibration.load() ? nullptr : &live_center));
+            sample.read_ok, sample.raw_x, sample.raw_y, calibrated ? &live_center : nullptr,
+            calibrated ? &live_output : nullptr));
       }
     }
     const espp::omega_control::StepInput input{.stick = sample,
