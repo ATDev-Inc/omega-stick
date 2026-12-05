@@ -1,0 +1,107 @@
+name: Publish release
+
+# Step two of a release (docs/firmware-updates.md, "Cutting a release").
+# Publishing the draft made by "Prepare release" is the sign-off: a person has
+# flashed its files and worked through the checklist in its notes. This
+# workflow then checks the release still carries exactly the files recorded at
+# preparation and that its tag points at the commit that was built, and
+# deploys the Pages site from it.
+#
+# It never builds and never uploads or edits the release, so nothing can change
+# the release's files after the person tested them. A release not made by
+# Prepare release has no sign-off marker and is refused, and not deployed.
+#
+# `released` fires when a release is published, and when a pre-release is
+# changed to a full release. Drafts and pre-releases do not fire it.
+
+on:
+  release:
+    types: [released]
+
+permissions:
+  contents: read
+
+jobs:
+  # The Pages site carries the console, the first-flash page and the firmware
+  # files (GitHub release downloads send no CORS headers, GitHub Pages does,
+  # so browsers fetch firmware from Pages). It is assembled from the release
+  # tag's source tree and the files attached to the release, the same path the
+  # "Redeploy Pages site" workflow uses to put an earlier release back.
+  #
+  # Deploys run one at a time, in the order they entered the pages group
+  # (queue: max keeps up to 100 waiting, first in first out, so a waiting
+  # deploy keeps its place and none cancels another). Each deploy re-checks its
+  # release when its turn comes: one withdrawn in the meantime (marked
+  # pre-release or deleted, or deleted and recreated) fails that check instead
+  # of being restored.
+  pages:
+    name: Check and deploy to GitHub Pages
+    runs-on: ubuntu-latest
+    # A hung step must not hold the `pages` lock indefinitely. A normal run
+    # takes a few minutes, plus up to 12 for the live-site check.
+    timeout-minutes: 30
+    permissions:
+      contents: read # read the release and its files
+      pages: write # publish the site
+      id-token: write # prove to Pages the deploy comes from this workflow
+    environment:
+      name: github-pages
+      url: ${{ steps.site.outputs.page_url }}
+    concurrency:
+      group: pages
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false # this job publishes; never restore a cache into it
+
+      - name: Find the commit the tag points at
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -eu
+          ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.type + " " + .object.sha')"
+          type="${ref%% *}"
+          sha="${ref##* }"
+          # An annotated tag points at a tag object; follow it to the commit.
+          if [ "${type}" = "tag" ]; then
+            ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq '.object.type + " " + .object.sha')"
+            type="${ref%% *}"
+            sha="${ref##* }"
+          fi
+          if [ "${type}" != "commit" ]; then
+            echo "Tag ${TAG} does not point at a commit (found ${type})." >&2
+            exit 1
+          fi
+          echo "Tag ${TAG} points at ${sha}"
+          echo "commit=${sha}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check the release against the sign-off
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          TAG_COMMIT: ${{ steps.tag.outputs.commit }}
+        run: |
+          set -eu
+          gh release view "${TAG}" --json tagName,databaseId,isDraft,isPrerelease,body,assets > release.json
+          node scripts/release_signoff.mjs check \
+            --release release.json \
+            --tag "${TAG}" \
+            --tag-commit "${TAG_COMMIT}"
+
+      - name: Assemble and deploy
+        id: site
+        uses: ./.github/actions/deploy-site
+        with:
+          tag: ${{ github.event.release.tag_name }}
+          release_id: ${{ github.event.release.id }}

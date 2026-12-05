@@ -1,0 +1,311 @@
+name: Prepare release
+
+# Step one of a release (docs/firmware-updates.md, "Cutting a release"). Run it
+# by hand on main, after a PR has bumped version.txt and added a
+# "## [X.Y.Z] - YYYY-MM-DD" section to CHANGELOG.md. It builds the firmware and
+# creates a DRAFT release for vX.Y.Z with every file attached, and notes made
+# from the CHANGELOG section: a test checklist, a table of sha256 digests and a
+# machine-readable sign-off marker. No tag exists yet and nothing is deployed.
+#
+# A person then flashes exactly those files on a stick and works through the
+# checklist. Publishing the draft is the sign-off; the "Publish release"
+# workflow (release_publish.yml) checks the release still carries exactly these
+# files and deploys the Pages site. It never builds.
+#
+# It refuses to run when a release or a draft for the version already exists:
+# delete the draft to prepare again.
+
+on:
+  workflow_dispatch:
+
+# Read-only by default; only the draft job asks for write access.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-prepare
+  cancel-in-progress: false
+
+env:
+  # Project build settings (same as package_main.yml).
+  IDF_TARGET: 'esp32s3'
+  IDF_VERSION: 'v6.0'
+
+jobs:
+  check:
+    name: Check the version can be released
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ github.sha }}
+    steps:
+      - name: Releases are prepared from main
+        if: ${{ github.ref != 'refs/heads/main' }}
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          echo "Run this workflow on main, not on '${REF}'." >&2
+          exit 1
+
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # all tags, for the "greater than every release" check
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Check version.txt, the tags and CHANGELOG.md
+        id: version
+        run: |
+          set -eu
+          version="$(tr -d '[:space:]' < version.txt)"
+          git tag -l > "${RUNNER_TEMP}/tags.txt"
+          node scripts/release_signoff.mjs preflight \
+            --version "${version}" \
+            --changelog CHANGELOG.md \
+            --tags "${RUNNER_TEMP}/tags.txt"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      # A draft has no tag, so the tag list above cannot see it.
+      - name: No release or draft exists for the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          if gh release view "v${VERSION}" > /dev/null 2>&1; then
+            echo "A release or draft for v${VERSION} already exists." >&2
+            echo "Delete the draft first if you want to prepare it again." >&2
+            exit 1
+          fi
+
+  build:
+    name: Build the firmware
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      zipfile-id: ${{ steps.zip_step.outputs.artifact-id }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No tag exists yet (publishing the draft creates it), so CMake would
+      # embed "X.Y.Z+<sha>". -DPROJECT_VER makes the build embed exactly X.Y.Z;
+      # the app-version step below checks the built image. The version was
+      # validated by the check job as digits and dots, which matters because
+      # the action's `command` input is run by a shell. The esptool version is
+      # recorded so the packaged programmer bundles the same one (IDF 6.x
+      # writes esptool 5 flash args).
+      - name: Build Main Code
+        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
+        with:
+          esp_idf_version: ${{ env.IDF_VERSION }}
+          path: '.'
+          target: ${{ env.IDF_TARGET }}
+          command: 'idf.py -DPROJECT_VER=${{ needs.check.outputs.version }} build && python -m esptool version | tail -1 > build/esptool_version.txt'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: The image embeds exactly the version
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: node scripts/release_signoff.mjs app-version --bin build/omega_stick.bin --expect "${VERSION}"
+
+      # One flashable file: bootloader, partition table and app joined at
+      # offset 0 (idf.py merge-bin reads build/flasher_args.json). The first
+      # flash from the web uses it, and it is what lands on the Pages site.
+      - name: Merge into a single full-flash image
+        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
+        with:
+          esp_idf_version: ${{ env.IDF_VERSION }}
+          path: '.'
+          target: ${{ env.IDF_TARGET }}
+          command: 'idf.py merge-bin && mkdir -p dist-merged && mv build/merged-binary.bin dist-merged/full.bin'
+
+      - name: Upload merged image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: merged-image
+          path: dist-merged/full.bin
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Build Outputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: zip_step
+        with:
+          name: build-artifacts
+          path: |
+            build/*.bin
+            build/*.elf
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/flasher_args.json
+            build/flash_args
+            build/esptool_version.txt
+          retention-days: 7
+
+  # Each programmer is uploaded as a workflow artifact. The action only attaches
+  # to a release on `release: published`, which this is not. Its file names come
+  # from `git describe`, which before the tag exists is not vX.Y.Z, so the draft
+  # job renames them.
+  programmers:
+    name: Package the binaries into an executables for Windows, MacOS, and Linux (Ubuntu)
+    needs: build
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read # download the build artifact
+    steps:
+      - uses: esp-cpp/esp-packaged-programmer-action@deaf7f2b035e8a1bc6d11ca8d7f7460f62ea13d9 # v1.1.0
+        with:
+          zipfile-id: ${{ needs.build.outputs.zipfile-id }}
+
+          programmer-name: 'omega_stick_programmer'
+
+  draft:
+    name: Create the draft release
+    needs: [check, build, programmers]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft and upload its files
+      actions: read # download the artifacts of this run
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download build outputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-artifacts
+          path: build-artifacts
+
+      - name: Download merged image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: merged-image
+          path: merged-image
+
+      - name: Download the programmers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: omega_stick_programmer_*
+          merge-multiple: true
+          path: programmers
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false # this job publishes; never restore a cache into it
+
+      # Exactly the files a release carries: the build outputs (flat, as the
+      # old release step attached them), the feed and versioned images, the
+      # console copy and the three programmers.
+      - name: Assemble the release files
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          GITHUB_REPOSITORY_SLUG: ${{ github.repository }}
+        run: |
+          set -eu
+          tag="v${VERSION}"
+          mkdir -p _release
+          cp build-artifacts/*.bin build-artifacts/*.elf _release/
+          cp build-artifacts/bootloader/bootloader.bin _release/
+          cp build-artifacts/partition_table/partition-table.bin _release/
+          cp build-artifacts/flasher_args.json build-artifacts/flash_args _release/
+
+          # published_at in the feed is when the release was prepared.
+          node scripts/release_feed.mjs \
+            --app build-artifacts/omega_stick.bin \
+            --full merged-image/full.bin \
+            --version "${VERSION}" \
+            --tag "${tag}" \
+            --notes-url "https://github.com/${GITHUB_REPOSITORY_SLUG}/releases/tag/${tag}" \
+            --published-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --out _release
+
+          # The console under a download-friendly name.
+          cp components/omega_calibration/web/calibration_console.html _release/omega_stick_console.html
+
+          # The action names the programmers from `git describe`, which is not
+          # the release tag yet. Match by suffix; each must be found once.
+          ls -l programmers
+          for suffix in windows.exe macos.bin linux.bin; do
+            matches=(programmers/*_"${suffix}")
+            if [ "${#matches[@]}" -ne 1 ] || [ ! -f "${matches[0]}" ]; then
+              echo "Expected exactly one programmer ending _${suffix}, found: ${matches[*]}" >&2
+              exit 1
+            fi
+            cp "${matches[0]}" "_release/omega_stick_programmer_${tag}_${suffix}"
+          done
+
+          ls -l _release
+          (cd _release && sha256sum -c SHA256SUMS)
+
+      - name: Write the release notes
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA: ${{ needs.check.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          node scripts/release_signoff.mjs notes \
+            --version "${VERSION}" \
+            --changelog CHANGELOG.md \
+            --commit "${SHA}" \
+            --repo "${REPO}" \
+            --assets _release \
+            --out notes.md
+
+      - name: Create the draft and upload the files
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          set -eu
+          tag="v${VERSION}"
+          # Another run may have prepared the same version meanwhile.
+          if gh release view "${tag}" > /dev/null 2>&1; then
+            echo "A release or draft for ${tag} appeared meanwhile; not creating another." >&2
+            exit 1
+          fi
+          # A draft has no tag; publishing it creates the tag at --target.
+          gh release create "${tag}" --draft --target "${SHA}" --title "${tag}" --notes-file notes.md
+          gh release upload "${tag}" _release/*
+          url="$(gh release view "${tag}" --json url --jq .url)"
+          echo "Draft release: ${url}"
+          echo "url=${url}" >> "${GITHUB_OUTPUT}"
+
+      - name: Tell the maintainer what to do next
+        env:
+          URL: ${{ steps.draft.outputs.url }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          {
+            echo "### Draft release v${VERSION} is ready"
+            echo
+            echo "[Open the draft](${URL}), flash its files on a stick and work through the checklist in its notes. Publish it only if everything passes; delete it to start again."
+          } >> "${GITHUB_STEP_SUMMARY}"
