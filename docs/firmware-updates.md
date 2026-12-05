@@ -595,18 +595,30 @@ line.
    deploy can put the bad release back on Pages while you fix it. Command line
    alternative:
    `gh release edit vX.Y.Z --prerelease`.
-2. **Put the previous release back.** On GitHub open Actions, choose "Redeploy
+2. **Stop the release's own workflow runs.** Open Actions, choose "Build and
+   Package Main" in the left list and look for a run for the bad tag that is
+   still in progress or queued. Click it and choose "Cancel run", or wait for
+   it to finish; either way wait until all its jobs have stopped. An upload
+   that was already running can write the old "full release" status back over
+   your change. Command line alternative:
+   `gh run list --workflow package_main.yml --event release`, then
+   `gh run cancel <id>`.
+3. **Confirm it is still a pre-release.** Reload the release page and check it
+   shows "Pre-release". If it does not, tick "Set as a pre-release" again and
+   click "Update release". Only then go on. Do not re-run that release's
+   workflow run afterwards.
+4. **Put the previous release back.** On GitHub open Actions, choose "Redeploy
    Pages site" in the left list, click "Run workflow", type the previous full
    release's tag (for example `v0.1.1`) in the `tag` box and click the green
    "Run workflow" button. Command line alternative:
    `gh workflow run pages_redeploy.yml -f tag=vX.Y.Z`. The workflow rebuilds the
    site from that tag's source and the firmware files attached to that release,
    and refuses a draft or a pre-release.
-3. **Check it.** The run must be green. Then open
+5. **Check it.** The run must be green. Then open
    <https://atdev-inc.github.io/omega-stick/firmware/latest.json> and confirm
    `version` is the previous release. Pages can serve a cached copy for a few
    minutes, so reload after a short wait before assuming it failed.
-4. **Know what this did and did not do.**
+6. **Know what this did and did not do.**
    - It did: the hosted console, the first-flash page and the feed all go back
      to the previous release together.
    - It did not touch any stick. A stick that already installed the bad
@@ -622,7 +634,7 @@ line.
      allowed, D22 rule 3), or the first-flash page. The first-flash page erases
      everything on the board, including calibration and settings, so it is the
      last resort.
-5. **Fix forward.** Prepare a new patch release (see
+7. **Fix forward.** Prepare a new patch release (see
    [Cutting a release](#cutting-a-release)). Publishing it deploys it normally
    and moves the feed forward again.
 
