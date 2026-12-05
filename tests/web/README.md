@@ -54,6 +54,11 @@ node --test "tests/web/*.test.js"
   file was saved).
 - `release_feed.test.js`: `scripts/release_feed.mjs`, which builds
   `latest.json`, `manifest.json` and `SHA256SUMS` for the Pages site.
+- `assemble_site.test.js`: `scripts/assemble_site.mjs`, which validates a
+  release (full release only, firmware files against `SHA256SUMS`, the release
+  asset digests, `latest.json` and `manifest.json`) and lays out the Pages
+  site. Firmware fixtures come from the real `release_feed.mjs`; a failed
+  check must leave `--out` unwritten, and the CLI is run once for exit codes.
 - `sim.test.js`: the simulator helpers in `omega_protocol.js`
   (`encodeSimMessage`, `parseSimMessage`, `validateSimScript` against the rules
   in `docs/simulator.md`, `createHidAccumulator`).
