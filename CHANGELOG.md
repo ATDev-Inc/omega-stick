@@ -35,6 +35,31 @@ what each part of the number means and how a release is cut.
   working; the console falls back to the printed prompts when the firmware
   does not stream progress.
   ([#103](https://github.com/ATDev-Inc/omega-stick/pull/103))
+- **Nudge clicks tune themselves to how you nudge.** The first time you turn
+  nudge clicks on in the console, it asks you to nudge the stick three times
+  in each direction (forward, right, back, left) and sets the enter threshold,
+  exit threshold and time window from how far and how quickly you actually
+  pushed. The enter threshold follows your typical push, so one gentle push
+  does not lower it for every direction, but a push much weaker than your
+  usual one will not click. The stick does not
+  move the cursor or click while it measures. A new "Calibrate nudge clicks"
+  button runs it again at any time. If it cannot finish (you cancel, or the
+  nudges were too small or slow to tell apart from moving the cursor),
+  nothing changes and you can turn nudge clicks on with the current values
+  instead. Mouse mode only; older firmware keeps the plain on/off switch.
+  ([#131](https://github.com/ATDev-Inc/omega-stick/pull/131))
+- **Drag with a held left click.** Push forward to click and keep the stick
+  pushed: after a moment, steering sideways or further out moves the cursor
+  with the button still down, so you can highlight text or drag things.
+  Easing the stick back stops the cursor before the button lets go, so
+  returning to center does not drag. A quick push and release is still a
+  plain click that does not move the cursor, and a click held still never
+  moves it however long you hold, so holding a click to engage your
+  computer's click lock (ClickLock on Windows) works as before. A push that is
+  already at the end of the stick's travel cannot drag further in its own
+  direction (up the screen); push part way, or use click lock, for that.
+  ([#131](https://github.com/ATDev-Inc/omega-stick/pull/131),
+  [#132](https://github.com/ATDev-Inc/omega-stick/pull/132))
 - **Keep your own copy of the console.** The console has a new "Save a copy of
   this page" button that downloads it as `omega_stick_console.html`, a single
   file that opens from your computer with no internet and connects to the
@@ -46,6 +71,15 @@ what each part of the number means and how a release is cut.
 
 ### Changed
 
+- **A quick change of direction no longer clicks.** Stopping a move and
+  nudging in a different direction right away (within the nudge time, for a
+  turn of more than about 60 degrees, so a 90 degree turn counts), a quick
+  change of direction, and the spring-back after a nudge no longer count as a
+  nudge and do not click. Repeating the nudge you just made is the exception
+  (for half a second after it lets go), so a double-click still works when the
+  stick springs past center between the two clicks.
+  ([#131](https://github.com/ATDev-Inc/omega-stick/pull/131),
+  [#132](https://github.com/ATDev-Inc/omega-stick/pull/132))
 - **The joystick cap now screws on.** The cap could shift and fall off the
   joystick while in use. The joystick and topper models now have a screw
   thread; print both new parts together to get it. The holders and sockets

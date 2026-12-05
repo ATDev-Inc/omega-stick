@@ -331,6 +331,31 @@ public:
     return p;
   }
 
+  /// One report from a nudge calibration (omega_control's NudgeCalibrator),
+  /// the fields of a NUDGE_CALIBRATION frame (calibration_service.hpp). The
+  /// enum values are wire bytes, so never renumber them.
+  struct NudgeCalibrationReport {
+    enum class Status : uint8_t { RUNNING = 0, SUCCEEDED = 1, FAILED = 2, CANCELLED = 3 };
+    /// How the last finished attempt (a push out of rest and back) was judged.
+    enum class Attempt : uint8_t { NONE = 0, ACCEPTED = 1, WRONG_DIRECTION = 2, TOO_SMALL = 3 };
+    Status status{Status::RUNNING};
+    uint8_t accepted{0}; ///< nudges counted so far
+    uint8_t total{0};    ///< nudges needed in all
+    /// Direction asked for next, as omega_control::NudgeDirection (0 none,
+    /// 1 left, 2 right, 3 forward, 4 back); 0 once nothing more is asked.
+    uint8_t expected_direction{0};
+    Attempt last_attempt{Attempt::NONE};
+    uint8_t last_direction{0}; ///< the last attempt's direction, same codes
+    /// The stick has rested long enough that the next push is measured.
+    bool ready{false};
+    float magnitude{0.0f}; ///< current mapped stick magnitude, 0..~1
+    /// The settings worked out (SUCCEEDED only; 0 otherwise).
+    float enter_threshold{0.0f};
+    float exit_threshold{0.0f};
+    uint32_t hold_time_ms{0};
+    std::string message; ///< FAILED / CANCELLED: why, for the person
+  };
+
   /// Which USB HID device the stick currently drives. Persisted and
   /// live-adjustable via DeviceSettings, so the firmware doesn't need a
   /// reflash to switch between the two.
@@ -382,7 +407,8 @@ public:
     float nudge_distance_threshold{0.5f};
 
     /// Absolute normalized magnitude the stick must fall back to (or below)
-    /// before a held nudge is released ("nudge exit threshold"). Unlike
+    /// before a held nudge is released ("nudge exit threshold"), once it has
+    /// been held for at least nudge_hold_time. Unlike
     /// nudge_distance_threshold this IS an absolute position, not a delta --
     /// tune it against real-hardware testing rather than assuming it should
     /// be small; a held nudge is meant to persist for as long as the stick
@@ -395,8 +421,9 @@ public:
     /// The time limit within which the magnitude must rise by
     /// nudge_distance_threshold ("nudge time"), and the shortest a nudge
     /// click lasts. While a fast rise might still become a nudge, cursor
-    /// movement is withheld for at most this long. The control loop clamps
-    /// it to omega_control::NUDGE_MIN_TIME..NUDGE_MAX_TIME.
+    /// movement is withheld for at most this long. Also how long a held left
+    /// click settles before it starts to drag. The control loop clamps it to
+    /// omega_control::NUDGE_MIN_TIME..NUDGE_MAX_TIME.
     std::chrono::milliseconds nudge_hold_time{100};
 
     /// Master switch for nudge clicks. When false the control loop never
@@ -406,6 +433,14 @@ public:
     /// nudge until the user turns it on. A saved file from before the switch
     /// existed has no key and loads as on (see load()).
     bool nudge_enabled{false};
+
+    /// Whether the three tuning values above came from a successful nudge
+    /// calibration (START_NUDGE_CALIBRATION, see omega_control's
+    /// NudgeCalibrator). The console runs that calibration the first time
+    /// nudge clicks are turned on while this is false. A file without the key
+    /// loads as false: no firmware before the calibration existed could
+    /// have set it.
+    bool nudge_calibrated{false};
 
     // ------------------------------------------------------------------
     // Input mode
@@ -448,6 +483,7 @@ public:
         out << "nudge_hold_time_ms=" << static_cast<float>(settings.nudge_hold_time.count())
             << "\n";
         out << "nudge_enabled=" << (settings.nudge_enabled ? 1 : 0) << "\n";
+        out << "nudge_calibrated=" << (settings.nudge_calibrated ? 1 : 0) << "\n";
         out << "input_mode=" << static_cast<float>(static_cast<uint8_t>(settings.input_mode))
             << "\n";
       });
@@ -546,6 +582,13 @@ public:
         settings.nudge_enabled = it->second == 1.0f;
       } else {
         settings.nudge_enabled = defaults.nudge_enabled;
+      }
+      // Not calibrated without the key (no firmware before nudge calibration
+      // could have set it), or for a value the writer does not produce.
+      if (const auto it = values.find("nudge_calibrated"); it != values.end()) {
+        settings.nudge_calibrated = it->second == 1.0f;
+      } else {
+        settings.nudge_calibrated = defaults.nudge_calibrated;
       }
 
       // Only the defined modes (MOUSE = 0, XAC = 1, as SET_INPUT_MODE).
