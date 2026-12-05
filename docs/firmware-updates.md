@@ -267,6 +267,20 @@ release") after testing, with the draft's release id, publishes the draft and de
 | `/firmware/manifest.json` | ESP Web Tools manifest for the full image |
 | `/firmware/latest.json` | Feed the console reads |
 | `/firmware/SHA256SUMS` | `sha256sum -c` format |
+| `/previous/console/` | The console from the previous full release (no service worker) |
+| `/previous/firmware/` | The same five files for the previous full release |
+
+`/previous/` is there so recovery from a bad release does not depend on the bad
+release's console. The deploy takes the newest full release below the one it
+deploys (not a draft or a pre-release), checks it the way it checks the main
+one (sign-off, the tag's commit, the asset digests), and
+[assemble_site.mjs](../scripts/assemble_site.mjs) writes its console and
+firmware files there. The first-flash page then offers "Latest" (the default)
+and "Previous", and step 3 links the console that goes with the choice. The
+console under `/previous/console/` reads `/previous/firmware/latest.json`, so
+it offers that release's firmware, not the latest. With no earlier full release
+the site has no `/previous/` and the page shows no choice. A failure while
+checking or fetching the previous release fails the deploy.
 
 The same `/firmware/` files are attached to the draft by "Prepare release", along with a
 copy of the console named `omega_stick_console.html` (the page at `/console/`,
@@ -319,7 +333,7 @@ After deploying, the action runs
 [scripts/verify_site.mjs](../scripts/verify_site.mjs), which fetches every file
 of the assembled site from the live URL and requires it to match byte for byte
 (and `/console/sw.js` to be absent when the tag has no service worker). It also
-fetches the directory URL of every `index.html` (`/` and `/console/`), which
+fetches the directory URL of every `index.html` (`/`, `/console/` and, when present, `/previous/console/`), which
 is what users open. Pages caches responses for 10 minutes, so it retries for
 up to 12 minutes; once everything has matched it makes one more full pass, and
 only a pass where every target matches counts. No request outlives the
@@ -717,7 +731,10 @@ line.
    minutes, so reload after a short wait before assuming it failed.
 5. **Know what this did and did not do.**
    - It did: the hosted console, the first-flash page and the feed all go back
-     to the previous release together.
+     to the previous release together. The page's "Previous" option now points
+     at the release before that (N-2): the site always carries the newest full
+     release below the one deployed, and the bad release, being a pre-release,
+     is skipped.
    - It did not touch any stick. A stick that already installed the bad
      release keeps running it until someone updates or reverts it.
    - The console does not offer the older feed version to such a stick. It
