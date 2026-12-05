@@ -109,9 +109,9 @@ are two workflows. [release_prepare.yml](.github/workflows/release_prepare.yml)
 a table of sha256 digests and a sign-off marker
 ([scripts/release_signoff.mjs](scripts/release_signoff.mjs)). A person flashes
 those files and tests them, then runs the "Publish release" workflow
-([release_publish.yml](.github/workflows/release_publish.yml)), which is the
-sign-off: it checks the draft still carries exactly the recorded files, then
-publishes it and deploys the GitHub Pages site (a release published by hand on
+([release_publish.yml](.github/workflows/release_publish.yml)) with the draft's
+tag, which is the sign-off: it checks the draft still carries exactly the
+recorded files, then publishes it and deploys the GitHub Pages site (a release published by hand on
 the web page triggers the same check and deploy on `release: released`). Every
 deploy, including "Redeploy Pages site", goes through the `deploy-site`
 composite action ([.github/actions/deploy-site](.github/actions/deploy-site)),
@@ -257,7 +257,9 @@ espp.
   sensor reads, HID output, or the calibration sweep cannot be verified by an
   agent. Say so plainly in the PR and describe what a person should test
   (slow movements, held positions, rapid direction changes, and the sensor
-  cable disconnected while USB is unplugged, never while the board has power).
+  cable disconnected while USB is unplugged, never while the board has power;
+  with it missing at power-up the stick does not start, so expect no input and
+  no console connection).
 - **Tests.** If you change the calibration store, the console protocol, the
   calibration file format, the control loop, or a driver's register handling,
   add or update a test in the same change. A protocol change updates the C++

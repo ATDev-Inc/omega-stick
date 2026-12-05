@@ -22,7 +22,9 @@ first-release list is the hardware pass.
       a board. Never hot-plug the Qwiic connector while powered.
   - [ ] Mouse mode: slow movements, held positions, rapid direction changes,
         sensor cable disconnected with USB unplugged, then USB plugged in (expect no
-        movement and a sensor fault in the console).
+        cursor or gamepad input at all: the stick does not start, so the console
+        cannot connect either; then USB unplugged, sensor reconnected, USB
+        plugged in: it works normally).
   - [ ] Console over WebUSB and over Web Serial: state, diagnostics,
         recalibration, deadzone overrides, mode switch and reconnect. (WebUSB
         connect and the protocol are verified in XAC mode, and a recalibration,

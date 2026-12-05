@@ -193,8 +193,14 @@ test("renderNotes checklist: safe sensor test, simulator scenario, publish from 
   const notes = (await releaseJson()).body;
   assert.doesNotMatch(notes, /unplugged mid-session/);
   assert.match(notes, /With USB unplugged, disconnect the sensor cable, then plug USB in/);
-  assert.match(notes, /the stick sends no movement and the console reports the sensor fault/);
-  assert.match(notes, /Unplug USB again before reconnecting the sensor/);
+  assert.match(notes, /no cursor or gamepad input at all \(the stick does not start/);
+  assert.match(notes, /Unplug USB, reconnect the sensor cable, plug USB in: the stick works normally/);
+  assert.match(notes, /Never plug or unplug the sensor cable while USB is connected/);
+  assert.doesNotMatch(notes, /console reports the sensor fault/);
+  assert.match(
+    notes,
+    /^## Hardware sign-off\n\nTo publish after testing: Actions, Publish release, Run workflow, tag v0\.2\.0\.$/m
+  );
   assert.match(notes, /simulator scenario `sensor_fault_recovers`/);
   assert.match(notes, /Do not click "Publish release" on this page/);
   const scenario = path.join(__dirname, "..", "..", "sim", "scenarios", "sensor_fault_recovers.json");
@@ -268,6 +274,7 @@ test("checkRelease draft stage: pass and each refusal", async () => {
   assert.doesNotMatch(changed, /Pulling a bad release/);
   bad({ ...draft, assets: [...a, { name: "evil.bin", size: 1, digest: "sha256:" + "3".repeat(64) }] }, /evil\.bin was added.*delete it/);
   bad({ ...draft, assets: [a[0]] }, /omega_stick-0\.2\.0-full\.bin is missing/);
+  bad({ ...draft, assets: [...a, { name: "constructor", size: 1, digest: "sha256:" + "3".repeat(64) }] }, /constructor was added.*delete it/);
   bad({ ...draft, assets: [{ ...a[0], size: 11 }, a[1]] }, /size 11, recorded 10/);
   bad(draft, /targets b{40} but was built from a{40}.*delete it/, OTHER);
   bad(draft, /not a 40 character commit id/, "main");
@@ -325,6 +332,61 @@ test("newerRelease", async () => {
   assert.equal(m.newerRelease({ tag: "v0.1.0", tags: "" }), "");
   assert.equal(m.newerRelease({ tag: "v0.9.0", tags: "v0.9.0\r\nv0.9.1\r\n" }), "v0.9.1");
   assert.throws(() => m.newerRelease({ tag: "0.2.0", tags }), /vMAJOR/);
+});
+
+test("liveIsNewer reads the feed Pages serves", async () => {
+  const m = await load();
+  const feed = (version) => JSON.stringify({ schema: 1, version, tag: `v${version}` });
+  assert.equal(m.liveIsNewer({ tag: "v0.2.0", feed: feed("0.10.0") }), "0.10.0");
+  assert.equal(m.liveIsNewer({ tag: "v0.2.0", feed: feed("0.2.0") }), "");
+  assert.equal(m.liveIsNewer({ tag: "v0.2.0", feed: feed("0.1.1") }), "");
+  // A newer full release may exist (its deploy failed) while the live feed is older: deploy.
+  const releases = "v0.1.1\nv0.2.0\nv0.3.0\n";
+  assert.equal(m.newerRelease({ tag: "v0.2.0", tags: releases }), "v0.3.0");
+  assert.equal(m.liveIsNewer({ tag: "v0.2.0", feed: feed("0.1.1") }), "");
+  assert.throws(() => m.liveIsNewer({ tag: "v0.2.0", feed: "<html>" }), /not valid JSON/);
+  assert.throws(() => m.liveIsNewer({ tag: "v0.2.0", feed: "{}" }), /no MAJOR\.MINOR\.PATCH version/);
+  assert.throws(() => m.liveIsNewer({ tag: "v0.2.0", feed: feed("0.2") }), /no MAJOR/);
+  assert.throws(() => m.liveIsNewer({ tag: "0.2.0", feed: feed("0.3.0") }), /vMAJOR/);
+});
+
+test("sameSnapshot: the draft must be exactly what was checked", async () => {
+  const m = await load();
+  const base = {
+    id: 7,
+    tag_name: "v0.2.0",
+    draft: true,
+    prerelease: false,
+    target_commitish: COMMIT,
+    body: "notes",
+    assets: [
+      { id: 11, name: "a.bin", size: 1, digest: "sha256:" + "1".repeat(64) },
+      { id: 12, name: "b.bin", size: 2 },
+    ],
+  };
+  const copy = () => JSON.parse(JSON.stringify(base));
+  assert.doesNotThrow(() => m.sameSnapshot(base, copy()));
+  // GitHub reporting a digest that was absent before is not a change.
+  const later = copy();
+  later.assets[1].digest = "sha256:" + "2".repeat(64);
+  assert.doesNotThrow(() => m.sameSnapshot(base, later));
+  const bad = (mutate, re) => {
+    const after = copy();
+    mutate(after);
+    assert.throws(() => m.sameSnapshot(base, after), re);
+  };
+  bad((a) => (a.assets[0].id = 99), /replaced or removed/);
+  bad((a) => (a.assets[0].name = "z.bin"), /renamed/);
+  bad((a) => (a.assets[0].size = 5), /size/);
+  bad((a) => (a.assets[0].digest = "sha256:" + "9".repeat(64)), /digest/);
+  bad((a) => delete a.assets[0].digest, /digest/);
+  bad((a) => a.assets.push({ id: 13, name: "c.bin", size: 1 }), /number of files/);
+  bad((a) => a.assets.pop(), /number of files/);
+  bad((a) => (a.target_commitish = OTHER), /target commit/);
+  bad((a) => (a.draft = false), /no longer a draft/);
+  bad((a) => (a.id = 8), /release id/);
+  bad((a) => (a.body = "edited"), /release notes/);
+  assert.throws(() => m.sameSnapshot({ ...base, draft: false }, copy()), /no longer a draft/);
 });
 
 test("CLI: one run per subcommand", async (t) => {
@@ -409,6 +471,31 @@ test("CLI: one run per subcommand", async (t) => {
   r = cli("newer-release", "--tag", "v0.3.0", "--tags", tags);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "");
+
+  const feedPath = path.join(d, "latest.json");
+  fs.writeFileSync(feedPath, JSON.stringify({ version: "0.3.0" }));
+  r = cli("live-is-newer", "--tag", "v0.2.0", "--feed", feedPath);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "0.3.0");
+  r = cli("live-is-newer", "--tag", "v0.3.0", "--feed", feedPath);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "");
+  fs.writeFileSync(feedPath, "not json");
+  r = cli("live-is-newer", "--tag", "v0.3.0", "--feed", feedPath);
+  assert.equal(r.status, 1);
+
+  const snapA = path.join(d, "a.json");
+  const snapB = path.join(d, "b.json");
+  const snap = { id: 1, tag_name: "v0.2.0", draft: true, target_commitish: COMMIT, body: "n", assets: [{ id: 5, name: "x", size: 1 }] };
+  fs.writeFileSync(snapA, JSON.stringify(snap));
+  fs.writeFileSync(snapB, JSON.stringify(snap));
+  r = cli("same-snapshot", "--before", snapA, "--after", snapB);
+  assert.equal(r.status, 0, r.stderr);
+  // One asset id changed after the download: the draft stays private.
+  fs.writeFileSync(snapB, JSON.stringify({ ...snap, assets: [{ id: 6, name: "x", size: 1 }] }));
+  r = cli("same-snapshot", "--before", snapA, "--after", snapB);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /replaced or removed/);
 
   r = cli("bogus");
   assert.equal(r.status, 1);

@@ -252,7 +252,10 @@ enumeration, or the calibration sweep's real-world behaviour needs manual
 verification on a board; describe what you did in the PR. When testing input
 behaviour, check more than the happy path: slow movements, held positions,
 rapid direction changes, and the sensor cable disconnected while USB is
-unplugged (never plug or unplug it while the board has power).
+unplugged (never plug or unplug it while the board has power). With the sensor
+missing at power-up the stick does not start at all: expect no cursor or
+gamepad input, and no console connection, until you unplug USB, reconnect the
+sensor and plug USB in again.
 
 ### Host unit tests
 

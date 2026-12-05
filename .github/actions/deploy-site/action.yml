@@ -25,9 +25,9 @@ inputs:
   skip_if_older:
     description: >
       'true' skips assembling and deploying (with a warning, not a failure)
-      when a newer full release exists. The automatic deploys after a release
-      set it; the manual "Redeploy Pages site" does not, so rolling back to an
-      older release stays possible.
+      when the site Pages serves is already newer than the tag. The automatic
+      deploys after a release set it; the manual "Redeploy Pages site" does
+      not, so rolling back to an older release stays possible.
     required: false
     default: 'false'
 
@@ -109,9 +109,14 @@ runs:
           --tag-commit "${TAG_COMMIT}"
 
     # An older release is only deployed on purpose, by the manual "Redeploy
-    # Pages site" (a rollback). An automatic deploy that finds a newer full
-    # release live skips the rest, so two releases published out of order
-    # cannot roll Pages back.
+    # Pages site" (a rollback). An automatic deploy compares its tag with the
+    # version Pages actually serves, not with the release list: a newer full
+    # release whose own deploy failed is not live, and skipping for it would
+    # leave Pages on something older still. Deploys run under the `pages` lock
+    # and the previous deploy's live-site check (verify_site.mjs) held that lock
+    # until Pages served its feed, so under the lock the live feed is the
+    # version that deploy left behind. A 404 means nothing is live yet (deploy);
+    # any other failure to read it fails the step rather than deploying blind.
     - name: Skip when a newer release is live
       id: newer
       if: ${{ inputs.skip_if_older == 'true' }}
@@ -123,12 +128,29 @@ runs:
       run: |
         set -eu
         set -o pipefail
-        gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-          --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
-          > "${RUNNER_TEMP}/full_releases.txt"
-        newer="$(node scripts/release_signoff.mjs newer-release --tag "${TAG}" --tags "${RUNNER_TEMP}/full_releases.txt")"
-        if [ -n "${newer}" ]; then
-          echo "::warning::${newer} is a newer full release and is live, so ${TAG} was not deployed. An older release is only deployed by the manual 'Redeploy Pages site' workflow (an intentional rollback)."
+        pages_url="$(gh api "repos/${GITHUB_REPOSITORY}/pages" --jq .html_url)"
+        case "${pages_url}" in
+          https://*/) ;;
+          https://*) pages_url="${pages_url}/" ;;
+          *) echo "Unexpected Pages URL '${pages_url}'." >&2; exit 1 ;;
+        esac
+        code="$(curl -sS --retry 3 --max-time 60 -o "${RUNNER_TEMP}/live_latest.json" -w '%{http_code}' \
+          -H 'Cache-Control: no-cache' "${pages_url}firmware/latest.json?check=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")"
+        case "${code}" in
+          200)
+            live="$(node scripts/release_signoff.mjs live-is-newer --tag "${TAG}" --feed "${RUNNER_TEMP}/live_latest.json")"
+            ;;
+          404)
+            echo "No firmware feed is live yet at ${pages_url}, so ${TAG} is deployed."
+            live=""
+            ;;
+          *)
+            echo "Could not read ${pages_url}firmware/latest.json (HTTP ${code}); not deploying blind." >&2
+            exit 1
+            ;;
+        esac
+        if [ -n "${live}" ]; then
+          echo "::warning::Pages already serves ${live}, which is newer than ${TAG}, so ${TAG} was not deployed. An older release is only deployed by the manual 'Redeploy Pages site' workflow (an intentional rollback)."
           echo "skip=true" >> "${GITHUB_OUTPUT}"
         else
           echo "skip=false" >> "${GITHUB_OUTPUT}"

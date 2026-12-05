@@ -8,11 +8,11 @@ name: Prepare release
 # machine-readable sign-off marker. No tag exists yet and nothing is deployed.
 #
 # A person then flashes exactly those files on a stick and works through the
-# checklist, and runs the "Publish release" workflow (release_publish.yml),
-# which is the sign-off: it checks the draft still carries exactly these files,
-# publishes it and deploys the Pages site. It never builds. The draft must not
-# be published from the release page, which would make the files public before
-# any check runs.
+# checklist, and runs the "Publish release" workflow (release_publish.yml) with
+# this release's tag, which is the sign-off for exactly this draft: it checks
+# the draft still carries exactly these files, publishes it and deploys the
+# Pages site. It never builds. The draft must not be published from the
+# release page, which would make the files public before any check runs.
 #
 # It refuses to run when a release or a draft for the version already exists,
 # or when any other prepared draft exists (one release in flight at a time):
@@ -92,8 +92,8 @@ jobs:
             exit 1
           fi
 
-      # One release in flight at a time: "Publish release" publishes the one
-      # prepared draft and refuses when there are several.
+      # One release in flight at a time, so there is only ever one draft to
+      # test and to name when publishing.
       - name: No other prepared draft exists
         env:
           GH_TOKEN: ${{ github.token }}
@@ -341,5 +341,7 @@ jobs:
             echo
             echo "[Open the draft](${URL}), flash its files on a stick and work through the checklist in its notes."
             echo
-            echo "If everything passes, run the **Publish release** workflow (Actions, Publish release, Run workflow). It checks the draft, publishes it and deploys the site. Do not click Publish on the release page: the files would be public before they are checked. If anything fails, delete the draft and prepare again."
+            echo "Tag to type or paste when publishing: \`v${VERSION}\`"
+            echo
+            echo "If everything passes, run the **Publish release** workflow (Actions, Publish release, Run workflow, tag \`v${VERSION}\`). It checks the draft, publishes it and deploys the site. Do not click Publish on the release page: the files would be public before they are checked. If anything fails, delete the draft and prepare again."
           } >> "${GITHUB_STEP_SUMMARY}"
