@@ -199,8 +199,9 @@ test("renderNotes checklist: safe sensor test, simulator scenario, publish from 
   assert.doesNotMatch(notes, /console reports the sensor fault/);
   assert.match(
     notes,
-    /^## Hardware sign-off\n\nTo publish after testing: Actions, Publish release, Run workflow, tag v0\.2\.0\.$/m
+    /^## Hardware sign-off\n\nTo publish after testing: Actions, Publish release, Run workflow, release id RELEASE_ID_PLACEHOLDER\.$/m
   );
+  assert.equal(notes.split(m.RELEASE_ID_PLACEHOLDER).length, 2, "the placeholder appears exactly once");
   assert.match(notes, /simulator scenario `sensor_fault_recovers`/);
   assert.match(notes, /Do not click "Publish release" on this page/);
   const scenario = path.join(__dirname, "..", "..", "sim", "scenarios", "sensor_fault_recovers.json");
@@ -268,6 +269,8 @@ test("checkRelease draft stage: pass and each refusal", async () => {
     return err.message;
   };
   bad(pub, /is not a draft/);
+  const pre = bad({ ...draft, isPrerelease: true }, /marked as a pre-release.*delete it/);
+  assert.match(pre, /not published/);
   const a = draft.assets;
   const changed = bad({ ...draft, assets: [{ ...a[0], digest: "sha256:" + "9".repeat(64) }, a[1]] }, /omega_stick-0\.2\.0\.bin has digest/);
   assert.match(changed, /the draft was not published: delete it and run Prepare release again, then test again/);
@@ -334,20 +337,20 @@ test("newerRelease", async () => {
   assert.throws(() => m.newerRelease({ tag: "0.2.0", tags }), /vMAJOR/);
 });
 
-test("liveIsNewer reads the feed Pages serves", async () => {
+test("fillReleaseId writes the id into the placeholder and nothing else", async () => {
   const m = await load();
-  const feed = (version) => JSON.stringify({ schema: 1, version, tag: `v${version}` });
-  assert.equal(m.liveIsNewer({ tag: "v0.2.0", feed: feed("0.10.0") }), "0.10.0");
-  assert.equal(m.liveIsNewer({ tag: "v0.2.0", feed: feed("0.2.0") }), "");
-  assert.equal(m.liveIsNewer({ tag: "v0.2.0", feed: feed("0.1.1") }), "");
-  // A newer full release may exist (its deploy failed) while the live feed is older: deploy.
-  const releases = "v0.1.1\nv0.2.0\nv0.3.0\n";
-  assert.equal(m.newerRelease({ tag: "v0.2.0", tags: releases }), "v0.3.0");
-  assert.equal(m.liveIsNewer({ tag: "v0.2.0", feed: feed("0.1.1") }), "");
-  assert.throws(() => m.liveIsNewer({ tag: "v0.2.0", feed: "<html>" }), /not valid JSON/);
-  assert.throws(() => m.liveIsNewer({ tag: "v0.2.0", feed: "{}" }), /no MAJOR\.MINOR\.PATCH version/);
-  assert.throws(() => m.liveIsNewer({ tag: "v0.2.0", feed: feed("0.2") }), /no MAJOR/);
-  assert.throws(() => m.liveIsNewer({ tag: "0.2.0", feed: feed("0.3.0") }), /vMAJOR/);
+  const notes = (await releaseJson()).body;
+  const filled = m.fillReleaseId(notes, "202");
+  assert.match(filled, /Run workflow, release id 202\.$/m);
+  assert.doesNotMatch(filled, /RELEASE_ID_PLACEHOLDER/);
+  assert.equal(filled, notes.replace(m.RELEASE_ID_PLACEHOLDER, "202"));
+  // The sign-off record is untouched.
+  assert.deepEqual(m.parseMarker(filled), m.parseMarker(notes));
+  assert.throws(() => m.fillReleaseId(notes, "20x"), /must be a number/);
+  assert.throws(() => m.fillReleaseId(notes, ""), /must be a number/);
+  assert.throws(() => m.fillReleaseId("no placeholder", "5"), /exactly once, found 0/);
+  assert.throws(() => m.fillReleaseId(filled, "5"), /exactly once, found 0/);
+  assert.throws(() => m.fillReleaseId(notes + notes, "5"), /exactly once, found 2/);
 });
 
 test("sameSnapshot: the draft must be exactly what was checked", async () => {
@@ -383,7 +386,24 @@ test("sameSnapshot: the draft must be exactly what was checked", async () => {
   bad((a) => a.assets.push({ id: 13, name: "c.bin", size: 1 }), /number of files/);
   bad((a) => a.assets.pop(), /number of files/);
   bad((a) => (a.target_commitish = OTHER), /target commit/);
-  bad((a) => (a.draft = false), /no longer a draft/);
+  bad((a) => (a.prerelease = true), /pre-release/);
+  bad((a) => delete a.prerelease, /pre-release/);
+  // Published by hand while the job validated: say so, and do not say delete it.
+  const pub = copy();
+  pub.draft = false;
+  let err;
+  try {
+    m.sameSnapshot(base, pub);
+  } catch (e) {
+    err = e;
+  }
+  assert.ok(err, "expected a refusal");
+  assert.match(err.message, /already public.*published outside this workflow/);
+  assert.match(err.message, /Do not delete it or its tag/);
+  assert.match(err.message, /Pulling a bad release/);
+  assert.doesNotMatch(err.message, /run Prepare release again|never published/);
+  // A pre-release at the first read is not publishable either.
+  assert.throws(() => m.sameSnapshot({ ...base, prerelease: true }, copy()), /pre-release/);
   bad((a) => (a.id = 8), /release id/);
   bad((a) => (a.body = "edited"), /release notes/);
   assert.throws(() => m.sameSnapshot({ ...base, draft: false }, copy()), /no longer a draft/);
@@ -472,21 +492,20 @@ test("CLI: one run per subcommand", async (t) => {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "");
 
-  const feedPath = path.join(d, "latest.json");
-  fs.writeFileSync(feedPath, JSON.stringify({ version: "0.3.0" }));
-  r = cli("live-is-newer", "--tag", "v0.2.0", "--feed", feedPath);
+  const bodyIn = path.join(d, "draft_body.json");
+  const bodyOut = path.join(d, "body.md");
+  fs.writeFileSync(bodyIn, JSON.stringify({ body: notes }));
+  r = cli("fill-release-id", "--release", bodyIn, "--id", "202", "--out", bodyOut);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout.trim(), "0.3.0");
-  r = cli("live-is-newer", "--tag", "v0.3.0", "--feed", feedPath);
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout.trim(), "");
-  fs.writeFileSync(feedPath, "not json");
-  r = cli("live-is-newer", "--tag", "v0.3.0", "--feed", feedPath);
+  assert.equal(fs.readFileSync(bodyOut, "utf8"), notes.replace(m.RELEASE_ID_PLACEHOLDER, "202"));
+  r = cli("fill-release-id", "--release", bodyIn, "--id", "abc", "--out", bodyOut);
+  assert.equal(r.status, 1);
+  r = cli("live-is-newer", "--tag", "v0.2.0", "--feed", bodyIn);
   assert.equal(r.status, 1);
 
   const snapA = path.join(d, "a.json");
   const snapB = path.join(d, "b.json");
-  const snap = { id: 1, tag_name: "v0.2.0", draft: true, target_commitish: COMMIT, body: "n", assets: [{ id: 5, name: "x", size: 1 }] };
+  const snap = { id: 1, tag_name: "v0.2.0", draft: true, prerelease: false, target_commitish: COMMIT, body: "n", assets: [{ id: 5, name: "x", size: 1 }] };
   fs.writeFileSync(snapA, JSON.stringify(snap));
   fs.writeFileSync(snapB, JSON.stringify(snap));
   r = cli("same-snapshot", "--before", snapA, "--after", snapB);

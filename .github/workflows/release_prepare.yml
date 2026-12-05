@@ -9,9 +9,12 @@ name: Prepare release
 #
 # A person then flashes exactly those files on a stick and works through the
 # checklist, and runs the "Publish release" workflow (release_publish.yml) with
-# this release's tag, which is the sign-off for exactly this draft: it checks
-# the draft still carries exactly these files, publishes it and deploys the
-# Pages site. It never builds. The draft must not be published from the
+# this release's numeric id (shown in the run summary and at the top of the
+# draft's notes), which is the sign-off for exactly this draft: it checks the
+# draft still carries exactly these files, publishes it and deploys the Pages
+# site. The id, not the tag, selects the release, so a draft deleted and
+# prepared again (new files, new id) can never be published as the tested
+# one. It never builds. The draft must not be published from the
 # release page, which would make the files public before any check runs.
 #
 # It refuses to run when a release or a draft for the version already exists,
@@ -209,7 +212,7 @@ jobs:
     needs: [check, build, programmers]
     runs-on: ubuntu-latest
     permissions:
-      contents: write # create the draft and upload its files
+      contents: write # create the draft, upload its files and fill in its id
       actions: read # download the artifacts of this run
     steps:
       - name: Checkout repo
@@ -331,9 +334,42 @@ jobs:
           echo "Draft release: ${url}"
           echo "url=${url}" >> "${GITHUB_OUTPUT}"
 
+          # The numeric id is what "Publish release" takes. Read it back, and
+          # only trust it if this is the draft this run just made: its target is
+          # this run's commit and its notes carry this run's sign-off record.
+          gh release view "${tag}" --json databaseId,targetCommitish,body > "${RUNNER_TEMP}/created.json"
+          id="$(jq -r .databaseId "${RUNNER_TEMP}/created.json")"
+          if [[ ! "${id}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Could not read the new draft's id (got '${id}')." >&2
+            exit 1
+          fi
+          if [ "$(jq -r .targetCommitish "${RUNNER_TEMP}/created.json")" != "${SHA}" ]; then
+            echo "Release ${tag} (id ${id}) does not target this run's commit ${SHA}; not using it." >&2
+            exit 1
+          fi
+          marker="$(tail -n 1 notes.md)"
+          if [[ "${marker}" != "<!-- omega-release-signoff "* ]] || ! jq -e --arg m "${marker}" '.body | contains($m)' "${RUNNER_TEMP}/created.json" > /dev/null; then
+            echo "Release ${tag} (id ${id}) does not carry this run's sign-off record; not using it." >&2
+            exit 1
+          fi
+
+          # Write the id into the placeholder line of the notes, and nothing
+          # else: read the body back from the API, replace, write it back.
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${id}" > "${RUNNER_TEMP}/draft_now.json"
+          node scripts/release_signoff.mjs fill-release-id \
+            --release "${RUNNER_TEMP}/draft_now.json" --id "${id}" --out "${RUNNER_TEMP}/body_with_id.md"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${id}" -F body="@${RUNNER_TEMP}/body_with_id.md" > "${RUNNER_TEMP}/patched.json"
+          if ! jq -e --arg m "release id ${id}." '.draft == true and (.body | contains($m)) and (.body | contains("RELEASE_ID_PLACEHOLDER") | not)' "${RUNNER_TEMP}/patched.json" > /dev/null; then
+            echo "The draft's notes do not show release id ${id} after the edit." >&2
+            exit 1
+          fi
+          echo "Release id: ${id}"
+          echo "id=${id}" >> "${GITHUB_OUTPUT}"
+
       - name: Tell the maintainer what to do next
         env:
           URL: ${{ steps.draft.outputs.url }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           {
@@ -341,7 +377,7 @@ jobs:
             echo
             echo "[Open the draft](${URL}), flash its files on a stick and work through the checklist in its notes."
             echo
-            echo "Tag to type or paste when publishing: \`v${VERSION}\`"
+            echo "## Release id to paste when publishing: \`${RELEASE_ID}\`"
             echo
-            echo "If everything passes, run the **Publish release** workflow (Actions, Publish release, Run workflow, tag \`v${VERSION}\`). It checks the draft, publishes it and deploys the site. Do not click Publish on the release page: the files would be public before they are checked. If anything fails, delete the draft and prepare again."
+            echo "If everything passes, run the **Publish release** workflow (Actions, Publish release, Run workflow, release id \`${RELEASE_ID}\`). It checks the draft, publishes it and deploys the site. Do not click Publish on the release page: the files would be public before they are checked. If anything fails, delete the draft and prepare again: a new draft has a new id and needs a new test."
           } >> "${GITHUB_STEP_SUMMARY}"

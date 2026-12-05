@@ -252,7 +252,7 @@ A build without an OTA engine wired in replies ERROR to the OTA messages.
 release") builds a draft release with a merged full-flash image
 (`idf.py merge-bin`) among its files, and running
 [release_publish.yml](../.github/workflows/release_publish.yml) ("Publish
-release") after testing, with the draft's tag, publishes the draft and deploys
+release") after testing, with the draft's release id, publishes the draft and deploys
 <https://atdev-inc.github.io/omega-stick/> (see
 [Cutting a release](#cutting-a-release)):
 
@@ -295,18 +295,17 @@ only the record and digest-against-record part; any other release without a
 record is refused. The action then checks out the verified commit (not the tag
 again), downloads the firmware files, runs the script on the same release data
 and deploys to Pages. "Prepare release" generates the feed and attaches it and
-the console copy to the draft. Before the automatic deploy after "Publish
-release" assembles anything, it reads the version Pages actually serves from
-the live `firmware/latest.json`. When that is newer than the tag it skips with
-a warning instead of rolling Pages back; an older release is only deployed by
-the manual "Redeploy Pages site", which is an intentional rollback. A newer
-full release whose own deploy failed is not live, so it does not make an older
-release skip. If no feed is live yet (404) it deploys; if the feed cannot be
-read for any other reason the step fails instead of deploying blind. (The live
-feed is a sound reading because the previous deploy's live-site check held the
-lock until Pages served its files.) "Publish release" also leaves GitHub's
-Latest release alone when a newer full release exists, so README's
-`/releases/latest` link never goes back to older installers.
+the console copy to the draft. Automatic deploys follow version order, decided
+from the releases and not from what Pages serves (Pages caches for 10 minutes,
+so its live feed can lag). "Publish release" refuses to publish a draft when a
+newer full release is already out, so a release is never published behind a
+newer one, and GitHub's Latest release (README's `/releases/latest` link)
+always moves forward. A release published out of order anyway (on the release
+page, or a pre-release changed back to a full one) is not deployed
+automatically: before the deploy assembles anything it finds the newer full
+release, skips with a warning and leaves Pages alone. To put such a release
+on the site, run "Redeploy Pages site" by hand, which is an intentional
+rollback.
 
 The "Redeploy Pages site" workflow
 ([pages_redeploy.yml](../.github/workflows/pages_redeploy.yml)) runs the same
@@ -627,19 +626,23 @@ before anyone else can get them. Running "Publish release" is the sign-off.
    prepared draft can exist at a time: "Prepare release" refuses to start while
    one is waiting, so publish or delete it first.
 6. If everything passes, open Actions, choose "Publish release" in the left
-   list, click "Run workflow", type or paste the draft's tag in the `tag` box
-   (for example `v0.2.0`; it is in the Prepare release summary and at the top
-   of the draft's notes) and click the green "Run workflow" button. That is
-   the sign-off, and the tag ties it to the draft you tested. Do not click
+   list, click "Run workflow", type or paste the draft's release id in the
+   `release_id` box (a number; it is in the Prepare release summary and at the
+   top of the draft's notes) and click the green "Run workflow" button. That is
+   the sign-off, and the id ties it to the draft you tested. If that draft was
+   deleted and the version prepared again, the new draft has a new id: the old
+   id is refused, and the new draft needs a new test. Do not click
    "Publish release" on the release page: a published release's files are public at once, before any
    check has run. First call out any update that needs a serial flash (a
    partition table change) at the top of the draft's notes.
 7. The workflow
-   ([release_publish.yml](../.github/workflows/release_publish.yml)) finds the
-   release for that exact tag and checks the draft while it is still private:
+   ([release_publish.yml](../.github/workflows/release_publish.yml)) reads the
+   release with that exact id and checks the draft while it is still private:
    every file's digest and size against the record in the notes, no file added
-   or missing, and the commit it will be tagged at. It also refuses when a tag
-   of that name already exists anywhere but at that commit, and when
+   or missing, and the commit it will be tagged at. It refuses when a newer
+   full release is already out ("vX is already out; prepare a new version from
+   current main instead"), when a tag of that name already exists anywhere but
+   at that commit (it follows annotated tags up to 5 levels), and when
    `.github/workflows/` on `main` differs from the draft's commit (see below).
    It reads the draft once more right before publishing and refuses if
    anything changed since the check. Only then does it publish the draft
@@ -649,11 +652,16 @@ before anyone else can get them. Running "Publish release" is the sign-off.
    draft's files. If it refuses, the draft stays private and nothing is
    deployed: delete the draft, run "Prepare release" again and test again.
 8. If the deploy fails after the draft was published, use "Re-run failed
-   jobs" on the same run, or run "Publish release" again with the same tag.
+   jobs" on the same run, or run "Publish release" again with the same id.
    Either way the release is already published, so it is not published a
    second time and only the deploy runs. A retry never picks up another
-   draft, because the tag chooses the release. A tag whose release has been
-   marked as a pre-release is refused.
+   draft, because the id chooses the release. A release that has been marked
+   as a pre-release is refused. If someone clicks Publish on the release page
+   while the workflow is checking, the run stops and says the release is
+   already public: do not delete it or its tag, read the deploy that its
+   publication starts (its sign-off check says whether the files match the
+   record) and, if they do not, follow
+   [Pulling a bad release](#pulling-a-bad-release).
 
 If the run says workflows changed on main since the draft was prepared, someone
 changed a file under `.github/workflows/` after the draft was made. GitHub

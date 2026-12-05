@@ -22,10 +22,11 @@
 //               against the record, so the check does not rely on GitHub's
 //               digests alone)
 //   newer-release --tag v0.2.0 --tags tags.txt   (prints a newer full release, or nothing)
-//   live-is-newer --tag v0.2.0 --feed latest.json   (prints the version Pages serves
-//               when it is newer than the tag, or nothing)
 //   same-snapshot --before a.json --after b.json   (the draft read twice: exits 1
-//               unless the files, target commit and draft state are unchanged)
+//               unless the files, target commit, draft and pre-release state are
+//               unchanged)
+//   fill-release-id --release draft.json --id 202 --out body.md   (the draft's
+//               notes with the id written into the placeholder line)
 //
 // `check` reads either the output of
 //   gh release view TAG --json tagName,databaseId,isDraft,isPrerelease,body,assets,targetCommitish
@@ -47,6 +48,11 @@ const MARKER_VERSION = "v1";
 // Releases made before the sign-off flow existed have no record to check
 // against. Only these tags are accepted without one.
 export const LEGACY_RELEASES = ["v0.1.0", "v0.1.1"];
+// The notes are written before the draft exists, so before its id does. They
+// carry this placeholder, and "Prepare release" replaces it once with the id
+// (fillReleaseId), so the person publishing can paste the id of the draft they
+// tested.
+export const RELEASE_ID_PLACEHOLDER = "RELEASE_ID_PLACEHOLDER";
 
 // esp_image_header_t (24 bytes) + first esp_image_segment_header_t (8 bytes),
 // then esp_app_desc_t: magic u32, secure_version u32, reserv1 u32[2], version
@@ -165,7 +171,7 @@ export function renderNotes({ version, section, commit, repo, assets }) {
       "",
       "## Hardware sign-off",
       "",
-      `To publish after testing: Actions, Publish release, Run workflow, tag v${version}.`,
+      `To publish after testing: Actions, Publish release, Run workflow, release id ${RELEASE_ID_PLACEHOLDER}.`,
       "",
       "This is a draft. Running the \"Publish release\" workflow (Actions) after testing is the sign-off that the files below were flashed and tested on a stick. Do not click \"Publish release\" on this page: the files would be public before they are checked.",
       "",
@@ -187,6 +193,17 @@ export function renderNotes({ version, section, commit, repo, assets }) {
       marker,
     ].join("\n") + "\n"
   );
+}
+
+// `body` with the placeholder replaced by the numeric release id. The
+// placeholder must be there exactly once; nothing else in the body changes.
+export function fillReleaseId(body, id) {
+  if (!/^[1-9][0-9]*$/.test(String(id))) throw new Error(`release id must be a number, got '${id}'`);
+  const parts = (body || "").split(RELEASE_ID_PLACEHOLDER);
+  if (parts.length !== 2) {
+    throw new Error(`release notes must contain ${RELEASE_ID_PLACEHOLDER} exactly once, found ${parts.length - 1}`);
+  }
+  return parts.join(String(id));
 }
 
 // The recorded sign-off in a release body. Throws unless there is exactly one.
@@ -273,6 +290,9 @@ export function checkRelease(input, { tag, stage, commit, local }) {
     if (release.isDraft !== true) {
       throw new Error(`release ${tag} is not a draft: only the draft made by Prepare release is published by this workflow`);
     }
+    if (release.isPrerelease !== false) {
+      throw new Error(`release ${tag} is marked as a pre-release: it is not published (${advice(stage)})`);
+    }
   } else {
     if (release.isDraft !== false) {
       throw new Error(`release ${tag} is still a draft: only a published release deploys the site`);
@@ -353,26 +373,9 @@ export function newerRelease({ tag, tags }) {
   return newest;
 }
 
-// The version Pages serves, when it is newer than `tag`, else "". `feed` is the
-// text of <pages url>firmware/latest.json. A feed that is not valid is an error,
-// not "nothing is live": the caller must not deploy blind.
-export function liveIsNewer({ tag, feed }) {
-  if (!RELEASE_TAG_RE.test(tag || "")) throw new Error(`tag must be vMAJOR.MINOR.PATCH, got '${tag}'`);
-  let data;
-  try {
-    data = JSON.parse(feed);
-  } catch (e) {
-    throw new Error(`the live feed is not valid JSON: ${e.message}`);
-  }
-  if (!data || typeof data.version !== "string" || !VERSION_RE.test(data.version)) {
-    throw new Error("the live feed has no MAJOR.MINOR.PATCH version");
-  }
-  return compareVersions(data.version, tag.slice(1)) > 0 ? data.version : "";
-}
-
 // Throws unless `after` (the draft read again just before publishing) is the
-// draft that was downloaded and checked (`before`): same release, still a draft,
-// same target commit and notes, same files (id, name, size, and digest where
+// draft that was downloaded and checked (`before`): same release, still a draft
+// and not a pre-release, same target commit and notes, same files (id, name, size, and digest where
 // GitHub reports one; a digest that appears only later is accepted, one that
 // changes or disappears is not).
 export function sameSnapshot(before, after) {
@@ -381,7 +384,15 @@ export function sameSnapshot(before, after) {
   const differ = (what) => {
     throw new Error(`the draft changed after it was checked (${what}): it was not published, delete it and run Prepare release again`);
   };
-  if (b.isDraft !== true || a.isDraft !== true) differ("it is no longer a draft");
+  if (b.isDraft !== true) differ("it is no longer a draft");
+  if (a.isDraft === false) {
+    // Someone clicked Publish on the release page while the job was checking.
+    throw new Error(
+      "the release is already public: it was published outside this workflow while it was being checked, so this run did not publish it. Do not delete it or its tag. The deploy that its publication starts checks its files against the record and will say if they differ; if they do, follow \"Pulling a bad release\" in docs/firmware-updates.md"
+    );
+  }
+  if (a.isDraft !== true) differ("it is no longer a draft");
+  if (b.isPrerelease !== false || a.isPrerelease !== false) differ("it is marked as a pre-release");
   if (a.id !== b.id) differ("release id");
   if (a.tagName !== b.tagName) differ("tag name");
   if (a.targetCommitish !== b.targetCommitish) differ("target commit");
@@ -412,11 +423,11 @@ export function parseArgs(argv) {
     notes: ["version", "changelog", "commit", "repo", "assets", "out"],
     check: ["stage", "release", "tag"],
     "newer-release": ["tag", "tags"],
-    "live-is-newer": ["tag", "feed"],
+    "fill-release-id": ["release", "id", "out"],
     "same-snapshot": ["before", "after"],
   }[command];
   if (!required) {
-    throw new Error(`unknown subcommand '${command}' (preflight, app-version, notes, check, newer-release, live-is-newer, same-snapshot)`);
+    throw new Error(`unknown subcommand '${command}' (preflight, app-version, notes, check, newer-release, same-snapshot, fill-release-id)`);
   }
   for (const req of required) {
     if (!args[req]) throw new Error(`missing --${req}`);
@@ -476,8 +487,11 @@ export function run({ command, args }) {
     }
     case "newer-release":
       return newerRelease({ tag: args.tag, tags: readFileSync(args.tags, "utf8") });
-    case "live-is-newer":
-      return liveIsNewer({ tag: args.tag, feed: readFileSync(args.feed, "utf8") });
+    case "fill-release-id": {
+      const body = fillReleaseId(JSON.parse(readFileSync(args.release, "utf8")).body, args.id);
+      writeFileSync(args.out, body);
+      return `wrote ${args.out} with release id ${args.id}`;
+    }
     case "same-snapshot":
       sameSnapshot(
         JSON.parse(readFileSync(args.before, "utf8")),
