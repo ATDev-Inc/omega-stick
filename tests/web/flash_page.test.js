@@ -119,6 +119,21 @@ test("choosing the previous release switches manifest, chip, notes and console l
   assert.equal(p.nodes["console-link"].textContent, "console");
 });
 
+test("the previous release is still offered when the latest feed cannot be read", async () => {
+  const p = await loadPage({ "previous/firmware/latest.json": feed("0.1.1") });
+  assert.equal(p.nodes["version-choice"].classes.has("shown"), true);
+  assert.equal(p.nodes["choice-latest"].textContent, "Latest (recommended)");
+  assert.match(p.nodes.version.textContent, /version unknown/);
+  assert.equal(p.button.getAttribute("manifest"), "firmware/manifest.json");
+  p.choose("previous");
+  assert.equal(p.button.getAttribute("manifest"), "previous/firmware/manifest.json");
+  assert.equal(p.nodes["console-link"].href, "previous/console/");
+  p.choose("latest");
+  assert.equal(p.button.getAttribute("manifest"), "firmware/manifest.json");
+  assert.match(p.nodes.version.textContent, /version unknown/);
+  assert.equal(p.nodes.notes.children.length, 0);
+});
+
 test("the markup: radios wrapped in labels, latest checked, no em dashes", () => {
   assert.match(html, /<label><input type="radio" name="fw" value="latest" checked>/);
   assert.match(html, /<label><input type="radio" name="fw" value="previous">/);

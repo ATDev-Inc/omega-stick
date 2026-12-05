@@ -115,7 +115,9 @@ runs:
       run: |
         set -eu
         set -o pipefail
-        gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100"           --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'           > "${RUNNER_TEMP}/full_releases.txt"
+        gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+          --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+          > "${RUNNER_TEMP}/full_releases.txt"
         newer="$(node scripts/release_signoff.mjs newer-release --tag "${TAG}" --tags "${RUNNER_TEMP}/full_releases.txt")"
         if [ -n "${newer}" ]; then
           echo "::warning::${newer} is a newer full release than ${TAG}, so ${TAG} was not deployed. An older release is only deployed by the manual 'Redeploy Pages site' workflow (an intentional rollback)."
@@ -170,7 +172,9 @@ runs:
       run: |
         set -eu
         set -o pipefail
-        gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100"           --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'           > "${RUNNER_TEMP}/full_releases_prev.txt"
+        gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+          --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+          > "${RUNNER_TEMP}/full_releases_prev.txt"
         previous="$(node scripts/release_signoff.mjs previous-release --tag "${TAG}" --tags "${RUNNER_TEMP}/full_releases_prev.txt")"
         if [ -z "${previous}" ]; then
           echo "::notice::No full release older than ${TAG}, so the first-flash page offers no previous version."
@@ -193,7 +197,11 @@ runs:
         gh release view "${PREVIOUS_TAG}" --json tagName,databaseId,isDraft,isPrerelease,body,assets,targetCommitish > "${RUNNER_TEMP}/previous_release.json"
         sha="$(bash "${ACTION_PATH}/tag_commit.sh" "${PREVIOUS_TAG}")"
         echo "Tag ${PREVIOUS_TAG} points at ${sha}"
-        node scripts/release_signoff.mjs check           --stage published           --release "${RUNNER_TEMP}/previous_release.json"           --tag "${PREVIOUS_TAG}"           --tag-commit "${sha}"
+        node scripts/release_signoff.mjs check \
+          --stage published \
+          --release "${RUNNER_TEMP}/previous_release.json" \
+          --tag "${PREVIOUS_TAG}" \
+          --tag-commit "${sha}"
         echo "commit=${sha}" >> "${GITHUB_OUTPUT}"
 
     - name: Check out the previous release's console
@@ -215,7 +223,11 @@ runs:
         GH_REPO: ${{ github.repository }}
       run: |
         set -eu
-        gh release download "${PREVIOUS_TAG}" --dir _previous_fw           --pattern latest.json           --pattern manifest.json           --pattern SHA256SUMS           --pattern 'omega_stick-*.bin'
+        gh release download "${PREVIOUS_TAG}" --dir _previous_fw \
+          --pattern latest.json \
+          --pattern manifest.json \
+          --pattern SHA256SUMS \
+          --pattern 'omega_stick-*.bin'
 
     - name: Assemble the site
       if: ${{ steps.newer.outputs.skip != 'true' }}
@@ -245,7 +257,8 @@ runs:
           --release "${RUNNER_TEMP}/release.json" \
           --tag "${TAG}" \
           --out _site \
-          ${id_args[@]+"${id_args[@]}"}           ${previous_args[@]+"${previous_args[@]}"}
+          ${id_args[@]+"${id_args[@]}"} \
+          ${previous_args[@]+"${previous_args[@]}"}
         ls -lR _site
 
     - name: Upload Pages artifact

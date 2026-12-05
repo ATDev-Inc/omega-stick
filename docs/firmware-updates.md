@@ -333,8 +333,8 @@ After deploying, the action runs
 [scripts/verify_site.mjs](../scripts/verify_site.mjs), which fetches every file
 of the assembled site from the live URL and requires it to match byte for byte
 (and `/console/sw.js` to be absent when the tag has no service worker). It also
-fetches the directory URL of every `index.html` (`/`, `/console/` and, when present, `/previous/console/`), which
-is what users open. Pages caches responses for 10 minutes, so it retries for
+fetches the directory URL of every `index.html` (`/`, `/console/` and, when
+present, `/previous/console/`), which is what users open. Pages caches responses for 10 minutes, so it retries for
 up to 12 minutes; once everything has matched it makes one more full pass, and
 only a pass where every target matches counts. No request outlives the
 deadline, and a pass that ends after it fails. It runs under the lock below, so

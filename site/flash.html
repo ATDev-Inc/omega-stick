@@ -156,22 +156,24 @@
       previous: { manifest: "previous/firmware/manifest.json", console: "previous/console/" }
     };
 
-    function loadFeed(url, required) {
+    // A feed that cannot be read, or has no version, gives null.
+    function loadFeed(url) {
       return fetch(url, { cache: "no-cache" })
         .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-        .catch(function (e) { if (required) throw e; return null; });
+        .then(function (f) { return f && typeof f.version === "string" && f.version ? f : null; })
+        .catch(function () { return null; });
     }
 
     function select(which) {
       var f = releases[which];
-      if (!f) return;
       var button = document.querySelector("esp-web-install-button");
       button.manifest = paths[which].manifest;
       button.setAttribute("manifest", paths[which].manifest);
-      document.getElementById("version").textContent = "version " + f.version;
+      document.getElementById("version").textContent =
+        f ? "version " + f.version : "version unknown (could not read latest.json)";
       var n = document.getElementById("notes");
       n.textContent = "";
-      if (/^https:\/\//.test(f.notes_url)) {
+      if (f && /^https:\/\//.test(f.notes_url)) {
         var a = document.createElement("a");
         a.href = f.notes_url;
         a.textContent = "Release notes for " + f.tag;
@@ -188,25 +190,22 @@
       radios[i].addEventListener("change", function () { if (this.checked) select(this.value); });
     }
 
-    loadFeed("firmware/latest.json", true)
-      .then(function (f) {
-        releases.latest = f;
-        select("latest");
-        return loadFeed("previous/firmware/latest.json", false);
-      })
-      .then(function (p) {
-        if (!p || typeof p.version !== "string" || !p.version) return;
-        releases.previous = p;
-        document.getElementById("choice-latest").textContent =
-          "Latest: version " + releases.latest.version + " (recommended)";
-        document.getElementById("choice-previous").textContent = "Previous: version " + p.version;
-        document.getElementById("version-choice").classList.add("shown");
+    // The two feeds are read independently, so the previous version is still
+    // offered when the latest one's feed cannot be read.
+    Promise.all([loadFeed("firmware/latest.json"), loadFeed("previous/firmware/latest.json")])
+      .then(function (feeds) {
+        releases.latest = feeds[0];
+        releases.previous = feeds[1];
+        if (releases.previous) {
+          document.getElementById("choice-latest").textContent = releases.latest
+            ? "Latest: version " + releases.latest.version + " (recommended)" : "Latest (recommended)";
+          document.getElementById("choice-previous").textContent =
+            "Previous: version " + releases.previous.version;
+          document.getElementById("version-choice").classList.add("shown");
+        }
         // A browser may restore a radio choice after a reload.
         var checked = document.querySelector('input[name="fw"]:checked');
-        select(checked && checked.value === "previous" ? "previous" : "latest");
-      })
-      .catch(function () {
-        document.getElementById("version").textContent = "version unknown (could not read latest.json)";
+        select(releases.previous && checked && checked.value === "previous" ? "previous" : "latest");
       });
   </script>
   <script type="module"
