@@ -273,6 +273,33 @@ same file. Browsers fetch
 from Pages because GitHub release downloads send no CORS headers and Pages
 does. Drafts and prereleases do not update Pages.
 
+The site is deployed from the release, not rebuilt from `main`.
+[scripts/assemble_site.mjs](../scripts/assemble_site.mjs) builds it for a
+release tag from two inputs: the tag's source tree (landing page, first-flash
+page, stylesheet, console, and the console service worker when the tag has one)
+and the firmware files attached to that GitHub release (`latest.json`,
+`manifest.json`, `SHA256SUMS` and the two versioned images). It refuses a draft
+or a pre-release, and checks every firmware file against `SHA256SUMS` and
+against the release's own asset digests, so the site only serves bytes the
+release carries. The composite action
+[.github/actions/deploy-site](../.github/actions/deploy-site) looks up the
+release, checks out the tag, downloads the firmware files, runs the script and
+deploys to Pages. In `package_main.yml` the `feed` job generates the feed and
+attaches it and the console copy to the release, and the `pages` job runs the
+action for the release's tag.
+
+The "Redeploy Pages site" workflow
+([pages_redeploy.yml](../.github/workflows/pages_redeploy.yml)) runs the same
+action by hand for any full release (see
+[Pulling a bad release](#pulling-a-bad-release)). On pull requests that touch
+the action or the two scripts it also rebuilds the sites of `v0.1.0` and
+`v0.1.1` without deploying (`rehearse-existing`, not a required check).
+Every job that deploys holds the `pages` concurrency group from the release
+check through deployment, so deploys land in the order they were started, and a
+release marked pre-release or deleted in the meantime fails the check instead
+of being put back. GitHub cancels an older deploy still waiting when a newer one
+is queued, so the most recently requested deploy wins.
+
 After one visit with internet, the hosted console also opens with no internet:
 `/console/sw.js` keeps a copy of the console page. It is network first, so
 while online you always get the current page (it has to match the firmware),
@@ -305,7 +332,8 @@ Pages is already set up for this repository (Settings > Pages > Source:
 GitHub Actions, and the `github-pages` environment allows `main` and `v*`
 tags). A fork needs the same two settings before its first release can
 deploy. The site went live with v0.1.0 on 2026-10-25, and each full release
-redeploys it.
+redeploys it. An earlier release can be put back by hand, see
+[Pulling a bad release](#pulling-a-bad-release).
 
 ## First flash and recovery
 
@@ -538,14 +566,62 @@ SHA identifies the exact image.
    and attaches `build/*.bin` (including `omega_stick.bin`, the file users
    upload), `build/*.elf`, `bootloader.bin`, `partition-table.bin`,
    `flasher_args.json` and `flash_args`. For a published, non-prerelease
-   release it also attaches the versioned images and feed and deploys the
-   [Pages site](#releases-and-the-pages-site). The release's `omega_stick.bin`
+   release it also attaches the versioned images and feed, then deploys the
+   [Pages site](#releases-and-the-pages-site) from what it attached. The release's `omega_stick.bin`
    reports exactly `MAJOR.MINOR.PATCH`.
 
 Users then update through the console, with the image from the release or the
 console's latest-firmware check.
 Paste the release's CHANGELOG section into the release notes, and call out any
 update that needs a serial flash (a partition table change) at the top.
+
+### Pulling a bad release
+
+Do these in order. Nothing here touches a stick, and nothing needs the command
+line.
+
+1. **Make the bad release ineligible.** On GitHub, open the repository's
+   Releases page, click the pencil (Edit) on the bad release, tick "Set as a
+   pre-release" and click "Update release". (Deleting the release also works.)
+   Do this first: the deploy jobs refuse a pre-release or a deleted release, so
+   no queued or re-run deploy can put the bad release back on Pages while you
+   fix it. Command line alternative:
+   `gh release edit vX.Y.Z --prerelease`.
+2. **Put the previous release back.** On GitHub open Actions, choose "Redeploy
+   Pages site" in the left list, click "Run workflow", type the previous full
+   release's tag (for example `v0.1.1`) in the `tag` box and click the green
+   "Run workflow" button. Command line alternative:
+   `gh workflow run pages_redeploy.yml -f tag=vX.Y.Z`. The workflow rebuilds the
+   site from that tag's source and the firmware files attached to that release,
+   and refuses a draft or a pre-release.
+3. **Check it.** The run must be green. Then open
+   <https://atdev-inc.github.io/omega-stick/firmware/latest.json> and confirm
+   `version` is the previous release. Pages can serve a cached copy for a few
+   minutes, so reload after a short wait before assuming it failed.
+4. **Know what this did and did not do.**
+   - It did: the hosted console, the first-flash page and the feed all go back
+     to the previous release together.
+   - It did not touch any stick. A stick that already installed the bad
+     release keeps running it until someone updates or reverts it.
+   - The console does not offer the older feed version to such a stick. It
+     compares the stick's version with the feed, and when the stick is newer it
+     only says "You have X, which is newer than the latest release" and keeps
+     "Download and install" hidden. A user on the bad release has three ways
+     back: the console's "Revert to previous firmware" button (see
+     [Going back deliberately](#going-back-deliberately); it works when the
+     other slot still holds the earlier image), uploading the previous
+     release's `omega_stick.bin` with the console's file picker (downgrades are
+     allowed, D22 rule 3), or the first-flash page. The first-flash page erases
+     everything on the board, including calibration and settings, so it is the
+     last resort.
+5. **Fix forward.** Prepare a new patch release (see
+   [Cutting a release](#cutting-a-release)). Publishing it deploys it normally
+   and moves the feed forward again.
+
+To rehearse, tick "dry_run" in the Run workflow form: the site is assembled and
+kept as a run artifact, and nothing is deployed. Redeploying `v0.1.0` or
+`v0.1.1` produces a site without `/console/sw.js`, because those tags predate
+the service worker.
 
 ## Limitations
 
