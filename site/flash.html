@@ -11,6 +11,15 @@
     #unsupported { display: none; }
     .no-serial #unsupported { display: block; }
     .no-serial #install-panel { display: none; }
+    #version-choice { display: none; border: 0; margin: 0 0 12px; padding: 0; }
+    #version-choice.shown { display: block; }
+    #version-choice legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
+    #version-choice label {
+      display: block; padding: 12px 14px; margin-bottom: 8px; cursor: pointer;
+      border: 1px solid var(--panel-border); border-radius: 8px;
+    }
+    #version-choice label:hover { border-color: var(--accent); }
+    #version-choice input { width: 20px; height: 20px; margin: 0 10px 0 0; vertical-align: middle; }
   </style>
 </head>
 <body>
@@ -73,6 +82,15 @@
 
       <section class="panel" id="install-panel" aria-labelledby="h-install">
         <h2 id="h-install">Step 2: install</h2>
+        <fieldset id="version-choice">
+          <legend>Which version to install</legend>
+          <label><input type="radio" name="fw" value="latest" checked>
+            <span id="choice-latest">Latest</span></label>
+          <label><input type="radio" name="fw" value="previous">
+            <span id="choice-previous">Previous</span></label>
+          <p class="muted">Install the previous version only if the latest version does not work on
+            your stick. After installing it, calibrate with the console for that same version (step 3).</p>
+        </fieldset>
         <p>Firmware to install: <span id="version" class="chip">checking the latest version...</span>
           <span id="notes"></span></p>
         <esp-web-install-button manifest="firmware/manifest.json">
@@ -96,7 +114,7 @@
         <p>A freshly flashed stick holds its output still until it has a calibration. The console says so
           next to the calibration controls. Calibrate it now:</p>
         <ol class="steps">
-          <li>Open the <a href="console/">console</a> and connect with Web Serial, which shows the prompts.</li>
+          <li>Open the <a id="console-link" href="console/">console</a> and connect with Web Serial, which shows the prompts.</li>
           <li>Choose <strong>Re-run calibration</strong> and follow them: leave the stick untouched while the
             center is measured, then move it slowly through a complete circle, reaching its limit in every
             direction.</li>
@@ -128,19 +146,64 @@
     // Browser support: Web Serial is Chromium-only.
     if (!("serial" in navigator)) document.documentElement.classList.add("no-serial");
 
-    // Show which version will be installed, with a link to its notes.
-    fetch("firmware/latest.json", { cache: "no-cache" })
-      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    // Show which version will be installed, with a link to its notes. The
+    // previous full release is offered too, when the site carries it
+    // (previous/firmware/latest.json): it has its own manifest and its own
+    // console, so a bad latest release cannot get in the way of recovering.
+    var releases = { latest: null, previous: null };
+    var paths = {
+      latest: { manifest: "firmware/manifest.json", console: "console/" },
+      previous: { manifest: "previous/firmware/manifest.json", console: "previous/console/" }
+    };
+
+    function loadFeed(url, required) {
+      return fetch(url, { cache: "no-cache" })
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .catch(function (e) { if (required) throw e; return null; });
+    }
+
+    function select(which) {
+      var f = releases[which];
+      if (!f) return;
+      var button = document.querySelector("esp-web-install-button");
+      button.manifest = paths[which].manifest;
+      button.setAttribute("manifest", paths[which].manifest);
+      document.getElementById("version").textContent = "version " + f.version;
+      var n = document.getElementById("notes");
+      n.textContent = "";
+      if (/^https:\/\//.test(f.notes_url)) {
+        var a = document.createElement("a");
+        a.href = f.notes_url;
+        a.textContent = "Release notes for " + f.tag;
+        n.appendChild(document.createTextNode(" "));
+        n.appendChild(a);
+      }
+      var link = document.getElementById("console-link");
+      link.href = paths[which].console;
+      link.textContent = which === "latest" ? "console" : "console for version " + f.version;
+    }
+
+    var radios = document.querySelectorAll('input[name="fw"]');
+    for (var i = 0; i < radios.length; i++) {
+      radios[i].addEventListener("change", function () { if (this.checked) select(this.value); });
+    }
+
+    loadFeed("firmware/latest.json", true)
       .then(function (f) {
-        document.getElementById("version").textContent = "version " + f.version;
-        if (/^https:\/\//.test(f.notes_url)) {
-          var a = document.createElement("a");
-          a.href = f.notes_url;
-          a.textContent = "Release notes for " + f.tag;
-          var n = document.getElementById("notes");
-          n.appendChild(document.createTextNode(" "));
-          n.appendChild(a);
-        }
+        releases.latest = f;
+        select("latest");
+        return loadFeed("previous/firmware/latest.json", false);
+      })
+      .then(function (p) {
+        if (!p || typeof p.version !== "string" || !p.version) return;
+        releases.previous = p;
+        document.getElementById("choice-latest").textContent =
+          "Latest: version " + releases.latest.version + " (recommended)";
+        document.getElementById("choice-previous").textContent = "Previous: version " + p.version;
+        document.getElementById("version-choice").classList.add("shown");
+        // A browser may restore a radio choice after a reload.
+        var checked = document.querySelector('input[name="fw"]:checked');
+        select(checked && checked.value === "previous" ? "previous" : "latest");
       })
       .catch(function () {
         document.getElementById("version").textContent = "version unknown (could not read latest.json)";
