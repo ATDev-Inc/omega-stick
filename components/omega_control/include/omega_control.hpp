@@ -259,6 +259,9 @@ struct MouseState {
   // a nudge that starts before it has drained cannot discard it; it waits
   // through that nudge and goes out when the cursor is given back.
   std::int32_t owed_dx{0}, owed_dy{0};
+  // The fraction of a count the per-direction speed factors cut off the last
+  // poll's movement on each axis, carried to the next (see trimmed_delta).
+  float rem_dx{0.0f}, rem_dy{0.0f};
   // HELD: when the nudge started.
   Clock::time_point nudge_start{};
   // SETTLING: the lowest magnitude seen since the nudge ended, and whether a
@@ -293,21 +296,23 @@ inline std::int8_t to_delta(float v) {
 }
 
 // The single gain the four mouse speed factors (DeviceSettings::speed_*) give a
-// push at (jx, jy): each axis picks the factor for the side it points to
-// (forward is negative y, back positive y, left negative x, right positive x)
-// and the two are blended by how much of the push lies along each axis. One
-// gain for the whole vector keeps the direction of movement. 1 at the origin,
-// and exactly the shared factor when the two axes pick the same one (so all
-// factors at 1.0 give exactly 1.0 and the output is the same as before the
-// factors existed).
-inline float direction_gain(const DeviceSettings &settings, float jx, float jy) {
-  const float gx = jx < 0.0f ? settings.speed_left : settings.speed_right;
-  const float gy = jy < 0.0f ? settings.speed_forward : settings.speed_back;
+// push whose whole-count deltas are (dx, dy): each axis picks the factor for
+// the side it points to (forward is negative y unless INVERT_NUDGE_Y, back the
+// other way, left negative x, right positive x) and the two are blended by how
+// much of the push lies along each axis. One gain for the whole vector, taken
+// from the same truncated deltas the cursor moves by, keeps the direction of
+// movement on average. 1 when both are 0, and exactly the shared factor when the
+// two axes pick the same one (so all factors at 1.0 give exactly 1.0 and the
+// output is the same as before the factors existed).
+inline float direction_gain(const DeviceSettings &settings, float dx, float dy) {
+  const float forward_y = INVERT_NUDGE_Y ? -dy : dy;
+  const float gx = dx < 0.0f ? settings.speed_left : settings.speed_right;
+  const float gy = forward_y < 0.0f ? settings.speed_forward : settings.speed_back;
   if (gx == gy) {
     return gx;
   }
-  const float wx = jx * jx;
-  const float wy = jy * jy;
+  const float wx = dx * dx;
+  const float wy = dy * dy;
   const float total = wx + wy;
   if (!(total > 0.0f)) {
     return 1.0f;
@@ -316,17 +321,27 @@ inline float direction_gain(const DeviceSettings &settings, float jx, float jy) 
 }
 
 // The cursor delta for one axis with the gain applied. `untrimmed` is the
-// delta without it. Zero exactly when `untrimmed` is zero (the zero band does
-// not grow or shrink), otherwise at least one count with its sign.
-inline std::int8_t trimmed_delta(std::int8_t untrimmed, float j, float gain) {
+// whole-count delta without it, `rem` the fraction of a count carried over from
+// earlier polls on this axis. The delta is zero exactly when `untrimmed` is zero
+// (the zero band does not grow or shrink, and the carry is dropped); otherwise
+// it is untrimmed * gain plus the carry, truncated toward zero, and what is cut
+// off is carried to the next poll. So a slow push turned down to a quarter moves
+// one count every four polls instead of every poll. A carry of the opposite sign
+// (the stick crossed over) is dropped first. At gain 1 `untrimmed` is a whole
+// number, the carry stays 0 and the result is `untrimmed`.
+inline std::int8_t trimmed_delta(std::int8_t untrimmed, float gain, float &rem) {
   if (untrimmed == 0) {
+    rem = 0.0f;
     return 0;
   }
-  const std::int8_t t = to_delta(j * gain * SENSITIVITY);
-  if (t == 0) {
-    return untrimmed > 0 ? 1 : -1;
+  if ((rem > 0.0f) != (untrimmed > 0) && rem != 0.0f) {
+    rem = 0.0f;
   }
-  return t;
+  const float total = static_cast<float>(untrimmed) * gain + rem;
+  const std::int8_t move = to_delta(total);
+  // Past the clamp the excess is dropped rather than carried.
+  rem = std::fabs(total) > 127.0f ? 0.0f : total - static_cast<float>(move);
+  return move;
 }
 
 // Shared by both engines: feed the PRE-drift sample to the compensator,
@@ -369,6 +384,8 @@ inline void reset_gesture(MouseState &s, float x, float y, Clock::time_point now
   s.pending_dy = 0;
   s.owed_dx = 0;
   s.owed_dy = 0;
+  s.rem_dx = 0.0f;
+  s.rem_dy = 0.0f;
   s.last_mag = std::hypot(x, y);
   s.last_time = now;
   s.initialised = true;
@@ -513,9 +530,10 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
   // What goes out as cursor movement has the per-direction speed applied. The
   // gesture logic (nudges, at rest, settling) keeps the untrimmed values above,
   // so a speed setting never changes what counts as a nudge or as still.
-  const float gain = detail::direction_gain(in.settings, jx, jy);
-  const std::int8_t move_dx = detail::trimmed_delta(stick_dx, jx, gain);
-  const std::int8_t move_dy = detail::trimmed_delta(stick_dy, jy, gain);
+  const float gain = detail::direction_gain(in.settings, static_cast<float>(stick_dx),
+                                            static_cast<float>(stick_dy));
+  const std::int8_t move_dx = detail::trimmed_delta(stick_dx, gain, s.rem_dx);
+  const std::int8_t move_dy = detail::trimmed_delta(stick_dy, gain, s.rem_dy);
 
   // Nudge tuning is read live on every poll, so a console edit
   // (SET_NUDGE_SETTINGS) takes effect at once without needing a restart.

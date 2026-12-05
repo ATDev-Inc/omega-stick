@@ -420,9 +420,11 @@ public:
     // side (forward is the negative y direction, back the positive one, left
     // the negative x direction, right the positive one). 1.0 leaves the speed
     // as it is. Mouse mode only; the control loop blends the four into one
-    // gain for the whole push, so the direction of movement is kept. A full
-    // push towards a side turned down tops out at that factor times full
-    // speed. Each is within MIN_DIRECTION_SPEED..MAX_DIRECTION_SPEED.
+    // gain for the whole push, so the direction of movement is kept on
+    // average (the fraction of a count the gain cuts off is carried to the
+    // next poll, so at a low setting the slowest movement is one count every
+    // few polls). A full push towards a side turned down tops out at that
+    // factor times full speed. Each is within MIN_DIRECTION_SPEED..MAX_DIRECTION_SPEED.
     float speed_forward{1.0f};
     float speed_back{1.0f};
     float speed_left{1.0f};
