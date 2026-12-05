@@ -532,8 +532,12 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
   // so a speed setting never changes what counts as a nudge or as still.
   const float gain = detail::direction_gain(in.settings, static_cast<float>(stick_dx),
                                             static_cast<float>(stick_dy));
-  const std::int8_t move_dx = detail::trimmed_delta(stick_dx, gain, s.rem_dx);
-  const std::int8_t move_dy = detail::trimmed_delta(stick_dy, gain, s.rem_dy);
+  // The carry is worked out on copies and only kept below when the movement it
+  // belongs to is sent or withheld to be sent later, not when a nudge discards it.
+  float rem_dx = s.rem_dx;
+  float rem_dy = s.rem_dy;
+  const std::int8_t move_dx = detail::trimmed_delta(stick_dx, gain, rem_dx);
+  const std::int8_t move_dy = detail::trimmed_delta(stick_dy, gain, rem_dy);
 
   // Nudge tuning is read live on every poll, so a console edit
   // (SET_NUDGE_SETTINGS) takes effect at once without needing a restart.
@@ -568,6 +572,18 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
   StepOutput out;
   out.send_report = true;
   MouseReport &mouse = out.mouse;
+
+  // A held or settling nudge sends no movement, so the fractions of a count it
+  // would have carried are dropped with it, as is any carry from the polls it
+  // withheld while pending (their movement was discarded when it was confirmed).
+  // Otherwise this poll's movement goes out or is withheld, and so is kept.
+  if (s.phase == NudgePhase::HELD || s.phase == NudgePhase::SETTLING) {
+    s.rem_dx = 0.0f;
+    s.rem_dy = 0.0f;
+  } else {
+    s.rem_dx = rem_dx;
+    s.rem_dy = rem_dy;
+  }
 
   switch (s.phase) {
   case NudgePhase::IDLE: {

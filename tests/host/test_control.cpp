@@ -1803,6 +1803,33 @@ TEST(control_speed_carry_resets_at_zero_and_on_a_sign_change) {
   }
 }
 
+TEST(control_speed_carry_is_not_banked_while_a_nudge_holds_the_cursor) {
+  // Right at a quarter: a nudge to the right, then the stick settles on a
+  // 1-count push (0.07). Those settling polls send no movement, so they must
+  // not bank fractions either: the 5-count push after them is 1.25 counts, so
+  // +1 goes out with 0.25 carried (not +2 from 0.75 banked while settling).
+  Poller p;
+  p.settings.speed_right = 0.25f;
+  p.settings.nudge_distance_threshold = 0.6f;
+  p.settings.nudge_exit_threshold = 0.8f;
+  p.settings.nudge_hold_time = milliseconds(10);
+  p.poll(0.0f, 0.0f);
+  p.poll(0.8f, 0.0f);
+  p.poll(0.8f, 0.0f);
+  CHECK_EQ(p.button_polls, 1);
+  for (int k = 0; k < 3; ++k) {
+    p.poll(0.07f, 0.0f);
+    CHECK(p.s.phase == oc::NudgePhase::SETTLING);
+    CHECK_EQ(p.last.mouse.dx, 0);
+  }
+  CHECK_EQ(p.s.rem_dx, 0.0f);
+  p.poll(0.34f, 0.0f);
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK_EQ(p.last.mouse.dx, 1);
+  CHECK_NEAR(p.s.rem_dx, 0.25f, 1e-6);
+  CHECK_EQ(p.sum_dx, 1);
+}
+
 TEST(control_speed_defaults_give_the_same_output_as_before) {
   for (int xi = -20; xi <= 20; ++xi) {
     for (int yi = -20; yi <= 20; ++yi) {
