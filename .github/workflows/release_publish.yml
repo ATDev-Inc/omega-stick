@@ -1,0 +1,335 @@
+name: Publish release
+
+# Step two of a release (docs/firmware-updates.md, "Cutting a release").
+# After a person has flashed the files of the draft made by "Prepare release"
+# and worked through the checklist in its notes, they run this workflow (Actions,
+# "Publish release", Run workflow, with the release id, for example 123456789).
+# That is the sign-off, and the numeric id binds it to the draft that was
+# tested: every attempt, including "Re-run failed jobs", reads exactly that
+# release. If the tested draft was deleted and the same version prepared again,
+# the new draft has a new id, so it is never published untested.
+#
+# A published release's files are public from that moment, so the check runs on
+# the DRAFT first: the workflow reads the release by id, checks the draft
+# against the record in its notes (every file's digest and size, no file added
+# or missing, and the commit it will be tagged at), refuses when a newer full
+# release is already out, checks that no tag or workflow change on main gets in
+# the way, reads the draft once more to see it is unchanged, and only then
+# publishes it. If any check fails the draft stays private and nothing is
+# deployed. The tester must not click "Publish release" on the release page,
+# which would make the files downloadable before any check runs.
+#
+# A release that is already a full release (a retry after the deploy failed) is
+# not published again: the run only deploys.
+#
+# It never builds and never uploads to or edits the files of the release.
+#
+# A release published with GITHUB_TOKEN does not trigger the `released` event
+# (GitHub does not start workflows from events caused by that token), so the
+# dispatch job deploys in the same job. The `released` job covers a release
+# published by hand on the web page anyway, or a pre-release changed back to a
+# full release: it only checks and deploys, as every deploy does (the deploy-site
+# action checks the sign-off and refuses a release without one).
+#
+# `released` fires when a release is published, and when a pre-release is
+# changed to a full release. Drafts and pre-releases do not fire it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: The id of the tested draft, from the Prepare release summary or the top of the draft's notes
+        required: true
+        type: string
+  release:
+    types: [released]
+
+permissions:
+  contents: read
+
+jobs:
+  # The Pages site carries the console, the first-flash page and the firmware
+  # files (GitHub release downloads send no CORS headers, GitHub Pages does,
+  # so browsers fetch firmware from Pages). It is assembled from the release
+  # tag's source tree and the files attached to the release, the same path the
+  # "Redeploy Pages site" workflow uses to put an earlier release back.
+  #
+  # Deploys run one at a time, in the order they entered the pages group
+  # (queue: max keeps up to 100 waiting, first in first out, so a waiting
+  # deploy keeps its place and none cancels another). Each deploy re-checks its
+  # release when its turn comes: one withdrawn in the meantime (marked
+  # pre-release or deleted, or deleted and recreated) fails that check instead
+  # of being restored. Publishing refuses when a newer full release is already
+  # out, so these deploys follow version order.
+  publish:
+    name: Check the draft, publish it and deploy to GitHub Pages
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    # A hung step must not hold the `pages` lock indefinitely. A normal run
+    # takes a few minutes, plus up to 12 for the live-site check.
+    timeout-minutes: 30
+    permissions:
+      contents: write # publish the draft (creates its tag)
+      pages: write # publish the site
+      id-token: write # prove to Pages the deploy comes from this workflow
+    environment:
+      name: github-pages
+      url: ${{ steps.site.outputs.page_url }}
+    concurrency:
+      group: pages
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false # this job publishes; never restore a cache into it
+
+      # The numeric id is the only thing that selects the release, read afresh
+      # on every attempt. If the tested draft was deleted (404), a draft
+      # prepared again for the same version has another id and was not tested.
+      - name: Find the release by its id
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        run: |
+          set -eu
+          set -o pipefail
+          if [[ ! "${RELEASE_ID}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Release id '${RELEASE_ID}' is not a number. Copy it from the Prepare release summary or the top of the draft's notes." >&2
+            exit 1
+          fi
+          if ! gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" > "${RUNNER_TEMP}/release_now.json" 2> "${RUNNER_TEMP}/release_err.txt"; then
+            if [[ "$(cat "${RUNNER_TEMP}/release_err.txt")" == *"HTTP 404"* ]]; then
+              echo "Release ${RELEASE_ID} no longer exists: the draft that was tested is gone. A new draft needs a new hardware test: run Prepare release again, test its files and use its new release id." >&2
+            else
+              echo "Could not read release ${RELEASE_ID}:" >&2
+              cat "${RUNNER_TEMP}/release_err.txt" >&2
+            fi
+            exit 1
+          fi
+          tag="$(jq -r .tag_name "${RUNNER_TEMP}/release_now.json")"
+          draft="$(jq -r .draft "${RUNNER_TEMP}/release_now.json")"
+          prerelease="$(jq -r .prerelease "${RUNNER_TEMP}/release_now.json")"
+          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release ${RELEASE_ID} has tag '${tag}', which is not of the form vMAJOR.MINOR.PATCH." >&2
+            exit 1
+          fi
+          if [ "${prerelease}" = "true" ]; then
+            echo "Release ${tag} (id ${RELEASE_ID}) is marked as a pre-release (withdrawn): it is not published or deployed. Prepare a new patch version." >&2
+            exit 1
+          fi
+          if [ "${draft}" = "true" ]; then
+            state=draft
+            echo "Draft ${tag} (release id ${RELEASE_ID}) will be checked and published."
+          else
+            state=published
+            echo "Release ${tag} (release id ${RELEASE_ID}) is already published: not publishing again, only deploying the site."
+          fi
+          echo "id=${RELEASE_ID}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "state=${state}" >> "${GITHUB_OUTPUT}"
+
+      # Still private here. A failure leaves the draft as it is.
+      - name: Check the draft against the sign-off
+        if: ${{ steps.draft.outputs.state == 'draft' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+          TAG: ${{ steps.draft.outputs.tag }}
+        run: |
+          set -eu
+          set -o pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" > "${RUNNER_TEMP}/draft.json"
+          # Download every file of the draft by asset id and hash it here, so
+          # the check does not rely on GitHub reporting digests for a draft.
+          mkdir -p "${RUNNER_TEMP}/draft-files"
+          jq -r '.assets[] | [.id, .name] | @tsv' "${RUNNER_TEMP}/draft.json" > "${RUNNER_TEMP}/draft-assets.tsv"
+          while IFS=$'\t' read -r asset_id name; do
+            case "${name}" in */*|.|..|"") echo "Unexpected asset name '${name}'." >&2; exit 1 ;; esac
+            gh api -H "Accept: application/octet-stream" \
+              "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" \
+              > "${RUNNER_TEMP}/draft-files/${name}"
+          done < "${RUNNER_TEMP}/draft-assets.tsv"
+          if ! node scripts/release_signoff.mjs check \
+            --stage draft \
+            --release "${RUNNER_TEMP}/draft.json" \
+            --tag "${TAG}" \
+            --files "${RUNNER_TEMP}/draft-files"; then
+            echo "The draft was NOT published and stays private. Delete it, run Prepare release again and test the new files." >&2
+            exit 1
+          fi
+
+      # Publishing creates the tag at the draft's target, unless a tag with
+      # that name already exists (someone pushed one during testing): then the
+      # existing tag is used. It must point at the commit that was tested.
+      - name: Check no other tag is in the way
+        if: ${{ steps.draft.outputs.state == 'draft' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.draft.outputs.tag }}
+        run: |
+          set -eu
+          commit="$(jq -r .target_commitish "${RUNNER_TEMP}/draft.json")"
+          if [[ ! "${commit}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "The draft's target '${commit}' is not a commit id." >&2
+            exit 1
+          fi
+          if ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.type + " " + .object.sha' 2> "${RUNNER_TEMP}/ref_err.txt")"; then
+            type="${ref%% *}"
+            sha="${ref##* }"
+            # An annotated tag points at a tag object; follow it to the commit,
+            # through up to 5 nested tag objects. The same loop is in
+            # .github/actions/deploy-site/action.yml ("Find the commit the tag
+            # points at"): keep the two identical, so a tag that passes here
+            # also resolves there.
+            for _ in 1 2 3 4 5; do
+              [ "${type}" = "tag" ] || break
+              ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq '.object.type + " " + .object.sha')"
+              type="${ref%% *}"
+              sha="${ref##* }"
+            done
+            if [ "${type}" != "commit" ]; then
+              echo "Tag ${TAG} does not resolve to a commit through 5 or fewer annotated tags (found ${type}). The draft was NOT published and stays private. Delete the stray tag or the draft." >&2
+              exit 1
+            fi
+            if [ "${sha}" != "${commit}" ]; then
+              echo "Tag ${TAG} already exists and points at ${sha}, not at the tested commit ${commit}. The draft was NOT published and stays private. Delete the stray tag or the draft." >&2
+              exit 1
+            fi
+            echo "Tag ${TAG} already exists and points at the tested commit ${commit}."
+          elif [[ "$(cat "${RUNNER_TEMP}/ref_err.txt")" == *"HTTP 404"* ]]; then
+            echo "No tag ${TAG} exists yet; publishing creates it at ${commit}."
+          else
+            echo "Could not look up tag ${TAG}:" >&2
+            cat "${RUNNER_TEMP}/ref_err.txt" >&2
+            exit 1
+          fi
+
+      # GitHub refuses to publish a release whose target has other workflow
+      # files than the default branch unless the token has the `workflows`
+      # permission, which the built-in token cannot have. Failing here, with a
+      # reason, is better than failing inside the publish call.
+      - name: Check the workflows have not changed on main
+        if: ${{ steps.draft.outputs.state == 'draft' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          set -o pipefail
+          target="$(jq -r .target_commitish "${RUNNER_TEMP}/draft.json")"
+          branch="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch)"
+          head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${branch}" --jq .sha)"
+          # Compare the two trees with git, not the compare API: that lists at
+          # most 300 changed files, so a workflow change could be missed.
+          git fetch --quiet --no-tags --depth=1 origin "${target}" "${head}"
+          git diff --name-only "${target}" "${head}" -- .github/workflows > "${RUNNER_TEMP}/changed_files.txt"
+          if [ -s "${RUNNER_TEMP}/changed_files.txt" ]; then
+            cat "${RUNNER_TEMP}/changed_files.txt" >&2
+            echo "Workflows changed on main since this draft was prepared, so it cannot be published by the workflow. Delete the draft, run Prepare release on the current main and test the new files. The draft stays private." >&2
+            exit 1
+          fi
+          echo "No workflow file differs between the draft's commit ${target} and ${branch} (${head})."
+
+      # Releases are published in version order: with one prepared draft at a
+      # time, a newer full release being out means this draft is already out of
+      # date. Refusing here, while the draft is private, keeps the automatic
+      # deploys in order, and means GitHub's "Latest release" (what README's
+      # /releases/latest link opens) is always this one.
+      - name: Refuse when a newer release is already out
+        id: latest
+        if: ${{ steps.draft.outputs.state == 'draft' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.draft.outputs.tag }}
+        run: |
+          set -eu
+          set -o pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            > "${RUNNER_TEMP}/full_releases.txt"
+          newer="$(node scripts/release_signoff.mjs newer-release --tag "${TAG}" --tags "${RUNNER_TEMP}/full_releases.txt")"
+          if [ -n "${newer}" ]; then
+            echo "${newer} is already out; prepare a new version from current main instead. ${TAG} was NOT published and the draft stays private." >&2
+            exit 1
+          fi
+          echo "No newer full release: ${TAG} becomes GitHub's Latest release."
+          echo "make_latest=true" >> "${GITHUB_OUTPUT}"
+
+      # The draft keeps its tag name and target commit; publishing creates the
+      # tag at the target. From here the files are public. The draft is read
+      # once more right before, and must be exactly what was downloaded and
+      # checked: nothing may have been replaced, added or retargeted since.
+      - name: Publish the draft
+        if: ${{ steps.draft.outputs.state == 'draft' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+          MAKE_LATEST: ${{ steps.latest.outputs.make_latest }}
+        run: |
+          set -eu
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" > "${RUNNER_TEMP}/draft_again.json"
+          node scripts/release_signoff.mjs same-snapshot \
+            --before "${RUNNER_TEMP}/draft.json" \
+            --after "${RUNNER_TEMP}/draft_again.json"
+          # tag_name and target_commitish are sent again: an edit of a draft
+          # without them can drop its pending tag.
+          tag="$(jq -r .tag_name "${RUNNER_TEMP}/draft_again.json")"
+          target="$(jq -r .target_commitish "${RUNNER_TEMP}/draft_again.json")"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -f tag_name="${tag}" -f target_commitish="${target}" \
+            -F draft=false -f make_latest="${MAKE_LATEST}" > "${RUNNER_TEMP}/published.json"
+          if ! jq -e --arg t "${tag}" '.draft == false and .tag_name == $t' "${RUNNER_TEMP}/published.json" > /dev/null; then
+            echo "Release ${RELEASE_ID} did not come out as ${tag}; not deploying:" >&2
+            jq '{draft, tag_name, target_commitish}' "${RUNNER_TEMP}/published.json" >&2
+            exit 1
+          fi
+          jq -r .html_url "${RUNNER_TEMP}/published.json"
+
+      - name: Assemble and deploy
+        id: site
+        uses: ./.github/actions/deploy-site
+        with:
+          tag: ${{ steps.draft.outputs.tag }}
+          release_id: ${{ steps.draft.outputs.id }}
+          skip_if_older: 'true'
+
+  # A release published on the web page (or a pre-release changed back to a
+  # full one). Its files were public before any check ran, so the deploy-site
+  # action's sign-off check is the only gate: a release without a matching
+  # record, or whose files differ from it, is refused and not deployed.
+  deploy:
+    name: Check and deploy to GitHub Pages
+    if: ${{ github.event_name == 'release' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read # read the release and its files
+      pages: write # publish the site
+      id-token: write # prove to Pages the deploy comes from this workflow
+    environment:
+      name: github-pages
+      url: ${{ steps.site.outputs.page_url }}
+    concurrency:
+      group: pages
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assemble and deploy
+        id: site
+        uses: ./.github/actions/deploy-site
+        with:
+          tag: ${{ github.event.release.tag_name }}
+          release_id: ${{ github.event.release.id }}
+          skip_if_older: 'true'

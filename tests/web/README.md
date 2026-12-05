@@ -63,6 +63,12 @@ node --test "tests/web/*.test.js"
   Pages site against the assembled one. A local HTTP server stands in for
   Pages and a fake clock replaces the waiting; the site fixture comes from the
   real `assemble_site.mjs`. The CLI is run once, with `--interval-s 0`.
+- `release_signoff.test.js`: `scripts/release_signoff.mjs`, the logic of the
+  draft-release sign-off flow: CHANGELOG section lookup, the preflight version
+  and tag checks, the version embedded in an app image (synthetic image), the
+  release notes with their machine-readable sign-off record, and the check that
+  a published release still carries exactly the recorded files and tag commit.
+  The CLI is run once per subcommand for exit codes.
 - `sim.test.js`: the simulator helpers in `omega_protocol.js`
   (`encodeSimMessage`, `parseSimMessage`, `validateSimScript` against the rules
   in `docs/simulator.md`, `createHidAccumulator`).

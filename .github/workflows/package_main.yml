@@ -1,14 +1,14 @@
 name: Build and Package Main
 
+# Builds main for CI artifacts (firmware, merged image, programmers). Releases
+# are made by release_prepare.yml (a draft, built and attached) and
+# release_publish.yml (checks the published release and deploys Pages).
+
 on:
   push:
     branches: [main]
-  release:
-    types: [published]
   workflow_dispatch:
 
-# Read-only by default; the jobs that attach release assets ask for write
-# access themselves.
 permissions:
   contents: read
 
@@ -27,7 +27,7 @@ jobs:
     continue-on-error: false
 
     permissions:
-      contents: write
+      contents: read
 
     outputs:
       zipfile-id: ${{ steps.zip_step.outputs.artifact-id }}
@@ -37,20 +37,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
-        persist-credentials: false # the release step uses GITHUB_TOKEN directly
-
-    # The firmware number comes from version.txt (see the top-level
-    # CMakeLists.txt). A release is only a release if its tag names that same
-    # number, so the device ends up reporting exactly "MAJOR.MINOR.PATCH".
-    - name: Check release tag matches version.txt
-      if: ${{ github.event.release && github.event.action == 'published' }}
-      run: |
-        expected="v$(tr -d '[:space:]' < version.txt)"
-        if [ "${GITHUB_REF_NAME}" != "${expected}" ]; then
-          echo "Release tag '${GITHUB_REF_NAME}' does not match version.txt ('${expected}')." >&2
-          echo "Bump version.txt in a PR first, then tag the merge commit." >&2
-          exit 1
-        fi
+        persist-credentials: false
 
     - name: Build Main Code
       uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
@@ -84,9 +71,8 @@ jobs:
     - name: Upload Build Outputs
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       id: zip_step
-      # Artifacts attached to the build / release. Add e.g.
-      # littlefs-flash_args here if a filesystem image is ever added to
-      # the build.
+      # Add e.g. littlefs-flash_args here if a filesystem image is ever added
+      # to the build.
       with:
         name: build-artifacts
         path: |
@@ -99,44 +85,6 @@ jobs:
           build/esptool_version.txt
         retention-days: 7
 
-    # The upload actions look the release up by tag and create a new full
-    # release when it is gone, so a re-run of an old release run would bring
-    # back a deleted (withdrawn) release with its firmware. A deleted release
-    # is a 404 here and stops the job before anything is uploaded.
-    - name: Check the release still exists
-      if: ${{ github.event.release && github.event.action == 'published' }}
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        RELEASE_ID: ${{ github.event.release.id }}
-      run: gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq .tag_name
-
-    - name: Attach files to release
-      uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
-      if: ${{ github.event.release && github.event.action == 'published' }}
-      # Artifacts attached to the build / release. Add e.g.
-      # littlefs-flash_args here if a filesystem image is ever added to
-      # the build.
-      with:
-        files: |
-          build/*.bin
-          build/*.elf
-          build/bootloader/bootloader.bin
-          build/partition_table/partition-table.bin
-          build/flasher_args.json
-          build/flash_args
-
-    - name: Determine Size Delta
-      if: ${{ github.event.release && github.event.action == 'published' }}
-      uses: esp-cpp/esp-idf-size-delta@fb63ac752301845b16670ed609f04e443b3cb354 # v1.2.4
-      with:
-        app_name: ${{ env.APP_NAME }}
-        app_path: "."
-        idf_target: ${{ env.IDF_TARGET }}
-        idf_version: ${{ env.IDF_VERSION }}
-        idf_component_manager: ${{ env.IDF_COMPONENT_MANAGER }}
-        flash_total_override: ${{ env.FLASH_TOTAL_OVERRIDE }}
-
   package:
     name: Package the binaries into an executables for Windows, MacOS, and Linux (Ubuntu)
     needs: build
@@ -144,138 +92,13 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    # Downloads the build artifact and attaches the programmers to the release.
+    # Downloads the build artifact; the programmers are kept as artifacts.
     permissions:
-      contents: write
+      contents: read
       actions: read
     steps:
-      - name: Check the release still exists
-        if: ${{ github.event_name == 'release' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ github.event.release.id }}
-        run: gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq .tag_name
-
       - uses: esp-cpp/esp-packaged-programmer-action@deaf7f2b035e8a1bc6d11ca8d7f7460f62ea13d9 # v1.1.0
         with:
           zipfile-id: ${{ needs.build.outputs.zipfile-id }}
 
           programmer-name: 'omega_stick_programmer'
-
-  # Publishing: only for a full (non-pre) release. This job builds the feed
-  # files and attaches them, with the console, to the release. The Pages site
-  # itself is assembled from the release by the pages job below.
-  feed:
-    name: Build the release feed and attach it to the release
-    needs: build
-    if: ${{ github.event_name == 'release' && github.event.action == 'published' && !github.event.release.prerelease }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write # attach the feed files to the release
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Download build outputs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: build-artifacts
-          path: build-artifacts
-
-      - name: Download merged image
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: merged-image
-          path: merged-image
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          package-manager-cache: false # this job publishes; never restore a cache into it
-
-      - name: Build the feed
-        env:
-          TAG: ${{ github.event.release.tag_name }}
-          NOTES_URL: ${{ github.event.release.html_url }}
-          PUBLISHED_AT: ${{ github.event.release.published_at }}
-        run: |
-          set -eu
-          version="$(tr -d '[:space:]' < version.txt)"
-          mkdir -p _release_assets
-          # The console under a download-friendly name, attached to the release
-          # (kept out of _feed so the feed and SHA256SUMS are unchanged).
-          cp components/omega_calibration/web/calibration_console.html _release_assets/omega_stick_console.html
-          node scripts/release_feed.mjs \
-            --app build-artifacts/omega_stick.bin \
-            --full merged-image/full.bin \
-            --version "${version}" \
-            --tag "${TAG}" \
-            --notes-url "${NOTES_URL}" \
-            --published-at "${PUBLISHED_AT}" \
-            --out _feed
-          ls -l _feed
-          (cd _feed && sha256sum -c SHA256SUMS)
-
-      - name: Check the release still exists
-        if: ${{ github.event_name == 'release' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ github.event.release.id }}
-        run: gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq .tag_name
-
-      - name: Attach versioned images and feed to the release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
-        with:
-          tag_name: ${{ github.event.release.tag_name }}
-          files: |
-            _feed/*
-            _release_assets/omega_stick_console.html
-
-  # The Pages site carries the console, the first-flash page and the firmware
-  # files (GitHub release downloads send no CORS headers, GitHub Pages does,
-  # so browsers fetch firmware from Pages). It is assembled from the release
-  # tag's source tree and the files attached to the release, the same path the
-  # "Redeploy Pages site" workflow uses to put an earlier release back.
-  #
-  # Deploys run one at a time, in the order they entered the pages group
-  # (queue: max keeps up to 100 waiting, first in first out, so a waiting
-  # deploy keeps its place and none cancels another). This job only enters
-  # the group after feed finishes, which can be well after the release was
-  # published. Each deploy re-checks its release when its turn comes: one
-  # withdrawn in the meantime (marked pre-release or deleted, or deleted and
-  # recreated) fails that check instead of being restored.
-  pages:
-    name: Deploy to GitHub Pages
-    needs: feed
-    if: ${{ github.event_name == 'release' && github.event.action == 'published' && !github.event.release.prerelease }}
-    runs-on: ubuntu-latest
-    # A hung step must not hold the `pages` lock indefinitely. A normal run
-    # takes a few minutes, plus up to 12 for the live-site check.
-    timeout-minutes: 30
-    permissions:
-      contents: read # read the release and its files
-      pages: write # publish the site
-      id-token: write # prove to Pages the deploy comes from this workflow
-    environment:
-      name: github-pages
-      url: ${{ steps.site.outputs.page_url }}
-    concurrency:
-      group: pages
-      queue: max
-      cancel-in-progress: false
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Assemble and deploy
-        id: site
-        uses: ./.github/actions/deploy-site
-        with:
-          tag: ${{ github.event.release.tag_name }}
-          release_id: ${{ github.event.release.id }}

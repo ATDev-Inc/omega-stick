@@ -100,13 +100,27 @@ Every pull request runs:
 | [size_delta.yml](.github/workflows/size_delta.yml) | `size_delta` | reporting only, not a required check |
 
 [package_main.yml](.github/workflows/package_main.yml) does not gate pull
-requests. It builds `main` and every published release; for a full (non-pre)
-release it also builds the merged full-flash image, its `feed` job builds the
-release feed and attaches both, then its `pages` job deploys the GitHub Pages site for the
-release's tag with the `deploy-site` composite action
-([.github/actions/deploy-site](.github/actions/deploy-site)), which runs
+requests. It builds `main` for CI artifacts (the firmware, the merged
+full-flash image and the packaged programmers) and releases nothing. Releases
+are two workflows. [release_prepare.yml](.github/workflows/release_prepare.yml)
+("Prepare release", run by hand on `main`) builds with
+`-DPROJECT_VER=X.Y.Z`, checks the version embedded in the image, and creates a
+**draft** release with every file attached and notes carrying a test checklist,
+a table of sha256 digests and a sign-off marker
+([scripts/release_signoff.mjs](scripts/release_signoff.mjs)). A person flashes
+those files and tests them, then runs the "Publish release" workflow
+([release_publish.yml](.github/workflows/release_publish.yml)) with the draft's
+tag, which is the sign-off: it checks the draft still carries exactly the
+recorded files, then publishes it and deploys the GitHub Pages site (a release published by hand on
+the web page triggers the same check and deploy on `release: released`). Every
+deploy, including "Redeploy Pages site", goes through the `deploy-site`
+composite action ([.github/actions/deploy-site](.github/actions/deploy-site)),
+which checks the release's sign-off (v0.1.0 and v0.1.1 predate it and are
+allowed by name), checks out the verified commit and runs
 [scripts/assemble_site.mjs](scripts/assemble_site.mjs) (see
 [docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site)).
+It never builds or writes to the release. Do not make a release from the
+GitHub UI: without the marker it is refused. There are no release candidates.
 [pages_redeploy.yml](.github/workflows/pages_redeploy.yml) ("Redeploy Pages
 site") is run by hand to put an earlier full release back on Pages (see
 [Pulling a bad release](docs/firmware-updates.md#pulling-a-bad-release)). On
@@ -140,7 +154,7 @@ components/omega_calibration/ calibration maths, sensor fault monitor, persisted
                               the firmware health check, and the browser console (web/, protocol code in omega_protocol.js)
 components/omega_control/     pure, host-tested control-loop logic (nudge clicks, drift, sensor faults, output hold, the
                               recalibration gate) for both modes
-site/                         GitHub Pages landing page, first-flash page (ESP Web Tools) and console service worker, published by package_main.yml
+site/                         GitHub Pages landing page, first-flash page (ESP Web Tools) and console service worker, published by release_publish.yml
 scripts/                      release_feed.mjs: builds latest.json, manifest.json and SHA256SUMS for the Pages site;
                               assemble_site.mjs: builds the Pages site for a release tag from its source tree and attached files;
                               verify_site.mjs: after a deploy, checks the live Pages site against the built one;
@@ -244,8 +258,10 @@ espp.
 - **Hardware verification.** There is no hardware test suite. A change to
   sensor reads, HID output, or the calibration sweep cannot be verified by an
   agent. Say so plainly in the PR and describe what a person should test
-  (slow movements, held positions, rapid direction changes, the sensor
-  unplugged mid-session).
+  (slow movements, held positions, rapid direction changes, and the sensor
+  cable disconnected while USB is unplugged, never while the board has power;
+  with it missing at power-up the stick does not start, so expect no input and
+  no console connection).
 - **Tests.** If you change the calibration store, the console protocol, the
   calibration file format, the control loop, or a driver's register handling,
   add or update a test in the same change. A protocol change updates the C++
@@ -281,8 +297,9 @@ espp.
 `version.txt` holds the firmware version as `MAJOR.MINOR.PATCH`. Bump it by
 hand in the PR that warrants it: MAJOR when saved calibration or settings, or
 the console protocol, become incompatible; MINOR for a new user-visible
-feature; PATCH for fixes only. Builds embed `X.Y.Z` only at a matching
-`vX.Y.Z` tag on a clean tree, otherwise `X.Y.Z+<sha>` (plus `.dirty`). See
+feature; PATCH for fixes only. Local builds embed `X.Y.Z` only at a matching
+`vX.Y.Z` tag on a clean tree, otherwise `X.Y.Z+<sha>` (plus `.dirty`); release
+builds pass `-DPROJECT_VER=X.Y.Z` before the tag exists. See
 [docs/firmware-updates.md](docs/firmware-updates.md#firmware-versioning).
 
 ## Code style
