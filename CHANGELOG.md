@@ -53,7 +53,7 @@ what each part of the number means and how a release is cut.
   newest `main`, which is more likely to match it. Release builds still point
   at <https://atdev-inc.github.io/omega-stick/console/>. Sticks flashed before
   this change keep the address they were built with.
-  ([#TBD](https://github.com/ATDev-Inc/omega-stick/pull/TBD))
+  ([#158](https://github.com/ATDev-Inc/omega-stick/pull/158))
 - **The joystick cap now screws on.** The cap could shift and fall off the
   joystick while in use. The joystick and topper models now have a screw
   thread; print both new parts together to get it. The holders and sockets
