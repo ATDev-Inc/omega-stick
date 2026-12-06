@@ -11,11 +11,12 @@ what each part of the number means and how a release is cut.
 
 ### Added
 
-- **The first-flash page can install the previous release.** If the latest
-  version does not work on your stick, pick "Previous" in step 2 and the page
-  installs the release before it, then links step 3 to the console from that
-  same release, so recovering from a bad release does not depend on its
-  console. The latest version stays the default.
+- **The first-flash page links to the previous release.** If the latest
+  version does not work on your stick, step 2 now offers a link to the
+  previous release's own first-flash page. It installs that release and links
+  step 3 to the console from that same release, so recovering from a bad
+  release does not depend on its console. The latest version stays the
+  default.
   [#155](https://github.com/ATDev-Inc/omega-stick/pull/155)
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the

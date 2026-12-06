@@ -11,15 +11,12 @@
     #unsupported { display: none; }
     .no-serial #unsupported { display: block; }
     .no-serial #install-panel { display: none; }
-    #version-choice { display: none; border: 0; margin: 0 0 12px; padding: 0; }
-    #version-choice.shown { display: block; }
-    #version-choice legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
-    #version-choice label {
-      display: block; padding: 12px 14px; margin-bottom: 8px; cursor: pointer;
-      border: 1px solid var(--panel-border); border-radius: 8px;
+    #previous-offer { display: none; }
+    #previous-offer.shown { display: block; }
+    #previous-offer a {
+      display: block; padding: 14px 16px; border: 1px solid var(--panel-border);
+      border-radius: 8px; font-weight: 600;
     }
-    #version-choice label:hover { border-color: var(--accent); }
-    #version-choice input { width: 20px; height: 20px; margin: 0 10px 0 0; vertical-align: middle; }
   </style>
 </head>
 <body>
@@ -82,17 +79,12 @@
 
       <section class="panel" id="install-panel" aria-labelledby="h-install">
         <h2 id="h-install">Step 2: install</h2>
-        <fieldset id="version-choice">
-          <legend>Which version to install</legend>
-          <label><input type="radio" name="fw" value="latest" checked>
-            <span id="choice-latest">Latest</span></label>
-          <label><input type="radio" name="fw" value="previous">
-            <span id="choice-previous">Previous</span></label>
-          <p class="muted">Install the previous version only if the latest version does not work on
-            your stick. After installing it, calibrate with the console for that same version (step 3).</p>
-        </fieldset>
         <p>Firmware to install: <span id="version" class="chip">checking the latest version...</span>
           <span id="notes"></span></p>
+        <p id="previous-offer">Latest version not working on your stick? Install the previous
+          version instead:
+          <a id="previous-link" href="#">previous version</a>
+          That page installs it and links the console for that version.</p>
         <esp-web-install-button manifest="firmware/manifest.json">
           <button slot="activate" class="btn" type="button">Connect and install</button>
           <span slot="unsupported">This browser does not support Web Serial. Use Chrome or Edge on a desktop.</span>
@@ -114,7 +106,7 @@
         <p>A freshly flashed stick holds its output still until it has a calibration. The console says so
           next to the calibration controls. Calibrate it now:</p>
         <ol class="steps">
-          <li>Open the <a id="console-link" href="console/">console</a> and connect with Web Serial, which shows the prompts.</li>
+          <li>Open the <a href="console/">console</a> and connect with Web Serial, which shows the prompts.</li>
           <li>Choose <strong>Re-run calibration</strong> and follow them: leave the stick untouched while the
             center is measured, then move it slowly through a complete circle, reaching its limit in every
             direction.</li>
@@ -146,67 +138,40 @@
     // Browser support: Web Serial is Chromium-only.
     if (!("serial" in navigator)) document.documentElement.classList.add("no-serial");
 
-    // Show which version will be installed, with a link to its notes. The
-    // previous full release is offered too, when the site carries it
-    // (previous/firmware/latest.json): it has its own manifest and its own
-    // console, so a bad latest release cannot get in the way of recovering.
-    var releases = { latest: null, previous: null };
-    var paths = {
-      latest: { manifest: "firmware/manifest.json", console: "console/" },
-      previous: { manifest: "previous/firmware/manifest.json", console: "previous/console/" }
-    };
-
-    // A feed that cannot be read, or has no version, gives null.
-    function loadFeed(url) {
-      return fetch(url, { cache: "no-cache" })
-        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-        .then(function (f) { return f && typeof f.version === "string" && f.version ? f : null; })
-        .catch(function () { return null; });
-    }
-
-    function select(which) {
-      var f = releases[which];
-      var button = document.querySelector("esp-web-install-button");
-      button.manifest = paths[which].manifest;
-      button.setAttribute("manifest", paths[which].manifest);
-      document.getElementById("version").textContent =
-        f ? "version " + f.version : "version unknown (could not read latest.json)";
-      var n = document.getElementById("notes");
-      n.textContent = "";
-      if (f && /^https:\/\//.test(f.notes_url)) {
-        var a = document.createElement("a");
-        a.href = f.notes_url;
-        a.textContent = "Release notes for " + f.tag;
-        n.appendChild(document.createTextNode(" "));
-        n.appendChild(a);
-      }
-      var link = document.getElementById("console-link");
-      link.href = paths[which].console;
-      link.textContent = which === "latest" ? "console" : "console for version " + f.version;
-    }
-
-    var radios = document.querySelectorAll('input[name="fw"]');
-    for (var i = 0; i < radios.length; i++) {
-      radios[i].addEventListener("change", function () { if (this.checked) select(this.value); });
-    }
-
-    // The two feeds are read independently, so the previous version is still
-    // offered when the latest one's feed cannot be read.
-    Promise.all([loadFeed("firmware/latest.json"), loadFeed("previous/firmware/latest.json")])
-      .then(function (feeds) {
-        releases.latest = feeds[0];
-        releases.previous = feeds[1];
-        if (releases.previous) {
-          document.getElementById("choice-latest").textContent = releases.latest
-            ? "Latest: version " + releases.latest.version + " (recommended)" : "Latest (recommended)";
-          document.getElementById("choice-previous").textContent =
-            "Previous: version " + releases.previous.version;
-          document.getElementById("version-choice").classList.add("shown");
+    // Show which version will be installed, with a link to its notes.
+    fetch("firmware/latest.json", { cache: "no-cache" })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (f) {
+        document.getElementById("version").textContent = "version " + f.version;
+        if (/^https:\/\//.test(f.notes_url)) {
+          var a = document.createElement("a");
+          a.href = f.notes_url;
+          a.textContent = "Release notes for " + f.tag;
+          var n = document.getElementById("notes");
+          n.appendChild(document.createTextNode(" "));
+          n.appendChild(a);
         }
-        // A browser may restore a radio choice after a reload.
-        var checked = document.querySelector('input[name="fw"]:checked');
-        select(releases.previous && checked && checked.value === "previous" ? "previous" : "latest");
+      })
+      .catch(function () {
+        document.getElementById("version").textContent = "version unknown (could not read latest.json)";
       });
+
+    // The previous full release has its own copy of this page under
+    // previous/<tag>/, which installs its own image and links its own console.
+    // previous/latest.json says which one; it is read on its own, so this
+    // offer does not wait for the latest feed, and the latest feed does not
+    // wait for it.
+    fetch("previous/latest.json", { cache: "no-cache" })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (p) {
+        if (!p || typeof p.version !== "string" || !p.version) return;
+        if (typeof p.tag !== "string" || !/^v\d+\.\d+\.\d+$/.test(p.tag)) return;
+        var link = document.getElementById("previous-link");
+        link.href = "previous/" + p.tag + "/flash.html";
+        link.textContent = "Install version " + p.version + " (previous)";
+        document.getElementById("previous-offer").classList.add("shown");
+      })
+      .catch(function () {});
   </script>
   <script type="module"
           src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js"

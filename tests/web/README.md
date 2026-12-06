@@ -59,13 +59,13 @@ node --test "tests/web/*.test.js"
   asset digests, `latest.json` and `manifest.json`) and lays out the Pages
   site. Firmware fixtures come from the real `release_feed.mjs`; a failed
   check must leave `--out` unwritten, and the CLI is run once for exit codes.
-  It also covers the optional previous release (`previous/console/` and
-  `previous/firmware/`, no service worker, all four `--previous-*` options or
-  none, older than `--tag`).
-- `flash_page.test.js`: the latest/previous choice on `site/flash.html`. The
-  page's inline script runs in a `vm` against a small fake DOM: no choice
-  without `previous/firmware/latest.json`, and the manifest, version chip,
-  notes link and step 3 console link follow the radio buttons.
+  It also covers the optional previous release (its own site under
+  `previous/<tag>/`, the byte-copy pointer `previous/latest.json`, no service
+  worker, all four `--previous-*` options or none, older than `--tag`).
+- `flash_page.test.js`: the link to the previous release on `site/flash.html`.
+  The page's inline script runs in a `vm` against a small fake DOM: the link
+  shows only for a valid `previous/latest.json`, a bad tag is ignored, and each
+  feed renders as it settles even when the other 404s or never answers.
 - `verify_site.test.js`: `scripts/verify_site.mjs`, which checks the live
   Pages site against the assembled one. A local HTTP server stands in for
   Pages and a fake clock replaces the waiting; the site fixture comes from the

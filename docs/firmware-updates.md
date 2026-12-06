@@ -267,20 +267,26 @@ release") after testing, with the draft's release id, publishes the draft and de
 | `/firmware/manifest.json` | ESP Web Tools manifest for the full image |
 | `/firmware/latest.json` | Feed the console reads |
 | `/firmware/SHA256SUMS` | `sha256sum -c` format |
-| `/previous/console/` | The console from the previous full release (no service worker) |
-| `/previous/firmware/` | The same five files for the previous full release |
+| `/previous/latest.json` | Pointer to the previous full release: a byte copy of its `latest.json` (version and tag) |
+| `/previous/vX.Y.Z/` | The previous full release as a small site of its own: `index.html`, `flash.html`, `site.css`, `console/index.html` and `firmware/` (the same five files) |
 
 `/previous/` is there so recovery from a bad release does not depend on the bad
 release's console. The deploy takes the newest full release below the one it
 deploys (not a draft or a pre-release), checks it the way it checks the main
 one (sign-off, the tag's commit, the asset digests), and
-[assemble_site.mjs](../scripts/assemble_site.mjs) writes its console and
-firmware files there. The first-flash page then offers "Latest" (the default)
-and "Previous", and step 3 links the console that goes with the choice. The
-console under `/previous/console/` reads `/previous/firmware/latest.json`, so
-it offers that release's firmware, not the latest. With no earlier full release
-the site has no `/previous/` and the page shows no choice. A failure while
-checking or fetching the previous release fails the deploy.
+[assemble_site.mjs](../scripts/assemble_site.mjs) writes that tag's own pages,
+console and firmware under `/previous/vX.Y.Z/`, never its service worker. The
+tag is in the path, so an open tab can never get a different version behind the
+same URL. That older `flash.html` installs its own image (its relative
+`firmware/manifest.json`) and links its own console (its relative `console/`),
+for every tag, including `v0.1.0` and `v0.1.1`. The latest first-flash page
+reads `/previous/latest.json` and, when it has a version and a `vX.Y.Z` tag,
+shows a link to `previous/<tag>/flash.html` in step 2. The two feeds are read
+independently, so neither waits for the other. With no earlier full release the
+site has no `/previous/`, and the live `/previous/latest.json` must 404. A
+failure while checking or fetching the previous release fails the deploy, and
+the deploy prints the previous release's first-flash page URL in its log and
+step summary.
 
 The same `/firmware/` files are attached to the draft by "Prepare release", along with a
 copy of the console named `omega_stick_console.html` (the page at `/console/`,
@@ -332,10 +338,12 @@ newest proves the current one.
 After deploying, the action runs
 [scripts/verify_site.mjs](../scripts/verify_site.mjs), which fetches every file
 of the assembled site from the live URL and requires it to match byte for byte
-(and `/console/sw.js` to be absent when the tag has no service worker). It also
-fetches the directory URL of every `index.html` (`/`, `/console/` and, when
-present, `/previous/console/`), which is what users open. Pages caches responses for 10 minutes, so it retries for
-up to 12 minutes; once everything has matched it makes one more full pass, and
+(and `/console/sw.js` to be absent when the tag has no service worker, and
+`/previous/latest.json` to be absent when the site has no previous release, so a
+stale pointer cannot keep offering a withdrawn release). It also fetches the
+directory URL of every `index.html` (`/`, `/console/` and, when present,
+`/previous/vX.Y.Z/` and `/previous/vX.Y.Z/console/`), which is what users open.
+Pages caches responses for 10 minutes, so it retries for up to 12 minutes; once everything has matched it makes one more full pass, and
 only a pass where every target matches counts. No request outlives the
 deadline, and a pass that ends after it fails. It runs under the lock below, so
 no other deploy can land meanwhile; a failure turns the run red but undoes
@@ -731,10 +739,17 @@ line.
    minutes, so reload after a short wait before assuming it failed.
 5. **Know what this did and did not do.**
    - It did: the hosted console, the first-flash page and the feed all go back
-     to the previous release together. The page's "Previous" option now points
-     at the release before that (N-2): the site always carries the newest full
-     release below the one deployed, and the bad release, being a pre-release,
-     is skipped.
+     to the previous release together (N-1). The latest page's link now points at
+     the release before that (N-2), because the site always carries the newest
+     full release below the one deployed and the bad release, being a
+     pre-release, is skipped. N-2 has its own first-flash page at
+     `https://atdev-inc.github.io/omega-stick/previous/vN-2/flash.html`, which
+     the deploy prints in its log and step summary. It installs N-2's image and
+     links N-2's console. A legacy N-1 page (`v0.1.0`, `v0.1.1`) predates the
+     link, so give users that URL directly.
+   - The latest page's own manifest URL (`firmware/manifest.json`) is not bound
+     to a version: a tab left open across a deploy installs whatever the site
+     serves at that moment. That is unchanged and out of scope here.
    - It did not touch any stick. A stick that already installed the bad
      release keeps running it until someone updates or reverts it.
    - The console does not offer the older feed version to such a stick. It
