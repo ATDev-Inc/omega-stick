@@ -262,14 +262,6 @@ runs:
           ${id_args[@]+"${id_args[@]}"} \
           ${previous_args[@]+"${previous_args[@]}"}
         ls -lR _site
-        # The previous release's own first-flash page, which a maintainer can
-        # hand to users after a rollback.
-        if [ -n "${PREVIOUS_TAG}" ]; then
-          owner="${GITHUB_REPOSITORY_OWNER,,}"
-          url="https://${owner}.github.io/${GITHUB_REPOSITORY#*/}/previous/${PREVIOUS_TAG}/flash.html"
-          echo "First-flash page for the previous release ${PREVIOUS_TAG}: ${url}"
-          echo "First-flash page for the previous release ${PREVIOUS_TAG}: ${url}" >> "${GITHUB_STEP_SUMMARY}"
-        fi
 
     - name: Upload Pages artifact
       if: ${{ inputs.deploy == 'true' && steps.newer.outputs.skip != 'true' }}
@@ -301,6 +293,27 @@ runs:
       run: |
         set -eu
         node scripts/verify_site.mjs --site _site --base-url "${PAGE_URL}"
+
+    # Only once the live site has been checked: the recovery page to hand to
+    # users after a rollback (see docs/firmware-updates.md, "Pulling a bad
+    # release"). A run that does not deploy prints nothing, since nothing is live.
+    - name: Name the recovery page
+      if: ${{ inputs.deploy == 'true' && steps.newer.outputs.skip != 'true' }}
+      shell: bash
+      env:
+        PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        TAG: ${{ inputs.tag }}
+        PREVIOUS_TAG: ${{ steps.prev.outputs.tag }}
+      run: |
+        set -eu
+        base="${PAGE_URL%/}"
+        if [ -n "${PREVIOUS_TAG}" ]; then
+          line="First-flash page for the previous release ${PREVIOUS_TAG}: ${base}/previous/${PREVIOUS_TAG}/flash.html"
+        else
+          line="No release is older than ${TAG}, so there is no previous-release page; ${base}/flash.html installs ${TAG}."
+        fi
+        echo "${line}"
+        echo "${line}" >> "${GITHUB_STEP_SUMMARY}"
 
     - name: Keep the site as a run artifact
       if: ${{ inputs.deploy != 'true' && steps.newer.outputs.skip != 'true' }}

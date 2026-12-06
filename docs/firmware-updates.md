@@ -284,9 +284,20 @@ reads `/previous/latest.json` and, when it has a version and a `vX.Y.Z` tag,
 shows a link to `previous/<tag>/flash.html` in step 2. The two feeds are read
 independently, so neither waits for the other. With no earlier full release the
 site has no `/previous/`, and the live `/previous/latest.json` must 404. A
-failure while checking or fetching the previous release fails the deploy, and
-the deploy prints the previous release's first-flash page URL in its log and
-step summary.
+failure while checking or fetching the previous release fails the deploy. Once
+a deploy has passed its live-site check, it prints the recovery page in its log
+and step summary: the previous release's first-flash page, or, when there is
+no older release, the main `/flash.html`. A run that does not deploy (the
+rehearsals, a dry run) prints neither, since nothing it built is live.
+
+A console kept for an earlier release links its "first-flash page" hints to
+the `flash.html` beside its own directory when it is served from the Pages site
+(`firstFlashUrlFor` in
+[omega_protocol.js](../components/omega_calibration/web/omega_protocol.js)), so
+a console under `/previous/vX.Y.Z/console/` sends people to that release's
+installer, not the current one. Consoles released before this change link the
+main `/flash.html` instead; files are copied byte for byte, so the copies of
+those consoles under `/previous/` keep that link.
 
 The same `/firmware/` files are attached to the draft by "Prepare release", along with a
 copy of the console named `omega_stick_console.html` (the page at `/console/`,
@@ -742,11 +753,16 @@ line.
      to the previous release together (N-1). The latest page's link now points at
      the release before that (N-2), because the site always carries the newest
      full release below the one deployed and the bad release, being a
-     pre-release, is skipped. N-2 has its own first-flash page at
+     pre-release, is skipped.
+   - The deploy's log and step summary name the recovery page to give users.
+     When N-2 exists it is
      `https://atdev-inc.github.io/omega-stick/previous/vN-2/flash.html`, which
-     the deploy prints in its log and step summary. It installs N-2's image and
-     links N-2's console. A legacy N-1 page (`v0.1.0`, `v0.1.1`) predates the
-     link, so give users that URL directly.
+     installs N-2's image and links N-2's console; a legacy N-1 page (`v0.1.0`,
+     `v0.1.1`) predates the link to it, so give users that URL directly. When
+     no release is older than N-1 (a rollback to `v0.1.0`), there is no
+     previous-release page: the main
+     <https://atdev-inc.github.io/omega-stick/flash.html> now installs N-1, and
+     that is the page to give users.
    - The latest page's own manifest URL (`firmware/manifest.json`) is not bound
      to a version: a tab left open across a deploy installs whatever the site
      serves at that moment. That is unchanged and out of scope here.
