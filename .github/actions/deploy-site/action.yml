@@ -74,26 +74,10 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ inputs.tag }}
+        ACTION_PATH: ${{ github.action_path }}
       run: |
         set -eu
-        ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.type + " " + .object.sha')"
-        type="${ref%% *}"
-        sha="${ref##* }"
-        # An annotated tag points at a tag object; follow it to the commit,
-        # through up to 5 nested tag objects. The same loop is in
-        # .github/workflows/release_publish.yml ("Check no other tag is in the
-        # way"): keep the two identical, so a tag that passes the check before
-        # publication also resolves here.
-        for _ in 1 2 3 4 5; do
-          [ "${type}" = "tag" ] || break
-          ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq '.object.type + " " + .object.sha')"
-          type="${ref%% *}"
-          sha="${ref##* }"
-        done
-        if [ "${type}" != "commit" ]; then
-          echo "Tag ${TAG} does not resolve to a commit through 5 or fewer annotated tags (found ${type})." >&2
-          exit 1
-        fi
+        sha="$(bash "${ACTION_PATH}/tag_commit.sh" "${TAG}")"
         echo "Tag ${TAG} points at ${sha}"
         echo "commit=${sha}" >> "${GITHUB_OUTPUT}"
 
@@ -131,7 +115,9 @@ runs:
       run: |
         set -eu
         set -o pipefail
-        gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100"           --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'           > "${RUNNER_TEMP}/full_releases.txt"
+        gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+          --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+          > "${RUNNER_TEMP}/full_releases.txt"
         newer="$(node scripts/release_signoff.mjs newer-release --tag "${TAG}" --tags "${RUNNER_TEMP}/full_releases.txt")"
         if [ -n "${newer}" ]; then
           echo "::warning::${newer} is a newer full release than ${TAG}, so ${TAG} was not deployed. An older release is only deployed by the manual 'Redeploy Pages site' workflow (an intentional rollback)."
@@ -170,17 +156,102 @@ runs:
           --pattern SHA256SUMS \
           --pattern 'omega_stick-*.bin'
 
+    # The previous full release is published as a small site of its own under
+    # previous/<tag>/ (its pages, console and firmware), with a pointer at
+    # previous/latest.json that the first-flash page links to, so recovery from
+    # a bad release does not depend on the bad release's console. It is the
+    # newest full release below this one, checked like this one (sign-off, the
+    # tag's commit, the attached files' digests); any failure here fails the
+    # deploy. With no earlier full release the site is built without it.
+    - name: Pick the previous full release
+      id: prev
+      if: ${{ steps.newer.outputs.skip != 'true' }}
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -eu
+        set -o pipefail
+        gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+          --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+          > "${RUNNER_TEMP}/full_releases_prev.txt"
+        previous="$(node scripts/release_signoff.mjs previous-release --tag "${TAG}" --tags "${RUNNER_TEMP}/full_releases_prev.txt")"
+        if [ -z "${previous}" ]; then
+          echo "::notice::No full release older than ${TAG}, so the first-flash page offers no previous version."
+        else
+          echo "The first-flash page will also offer ${previous}."
+        fi
+        echo "tag=${previous}" >> "${GITHUB_OUTPUT}"
+
+    - name: Read and check the previous release
+      id: prev_check
+      if: ${{ steps.prev.outputs.tag != '' && steps.newer.outputs.skip != 'true' }}
+      shell: bash
+      env:
+        PREVIOUS_TAG: ${{ steps.prev.outputs.tag }}
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -eu
+        gh release view "${PREVIOUS_TAG}" --json tagName,databaseId,isDraft,isPrerelease,body,assets,targetCommitish > "${RUNNER_TEMP}/previous_release.json"
+        sha="$(bash "${ACTION_PATH}/tag_commit.sh" "${PREVIOUS_TAG}")"
+        echo "Tag ${PREVIOUS_TAG} points at ${sha}"
+        node scripts/release_signoff.mjs check \
+          --stage published \
+          --release "${RUNNER_TEMP}/previous_release.json" \
+          --tag "${PREVIOUS_TAG}" \
+          --tag-commit "${sha}"
+        echo "commit=${sha}" >> "${GITHUB_OUTPUT}"
+
+    - name: Check out the previous release's pages and console
+      if: ${{ steps.prev_check.outputs.commit != '' && steps.newer.outputs.skip != 'true' }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ steps.prev_check.outputs.commit }}
+        path: _previous_tree
+        persist-credentials: false
+        sparse-checkout: |
+          site
+          components/omega_calibration/web
+
+    - name: Download the previous release's firmware files
+      if: ${{ steps.prev_check.outputs.commit != '' && steps.newer.outputs.skip != 'true' }}
+      shell: bash
+      env:
+        PREVIOUS_TAG: ${{ steps.prev.outputs.tag }}
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        set -eu
+        gh release download "${PREVIOUS_TAG}" --dir _previous_fw \
+          --pattern latest.json \
+          --pattern manifest.json \
+          --pattern SHA256SUMS \
+          --pattern 'omega_stick-*.bin'
+
     - name: Assemble the site
       if: ${{ steps.newer.outputs.skip != 'true' }}
       shell: bash
       env:
         TAG: ${{ inputs.tag }}
         RELEASE_ID: ${{ inputs.release_id }}
+        PREVIOUS_TAG: ${{ steps.prev.outputs.tag }}
       run: |
         set -eu
         id_args=()
         if [ -n "${RELEASE_ID}" ]; then
           id_args=(--release-id "${RELEASE_ID}")
+        fi
+        previous_args=()
+        if [ -n "${PREVIOUS_TAG}" ]; then
+          previous_args=(
+            --previous-tag "${PREVIOUS_TAG}"
+            --previous-tree _previous_tree
+            --previous-firmware _previous_fw
+            --previous-release "${RUNNER_TEMP}/previous_release.json"
+          )
         fi
         node scripts/assemble_site.mjs \
           --tree _tag_tree \
@@ -188,7 +259,8 @@ runs:
           --release "${RUNNER_TEMP}/release.json" \
           --tag "${TAG}" \
           --out _site \
-          ${id_args[@]+"${id_args[@]}"}
+          ${id_args[@]+"${id_args[@]}"} \
+          ${previous_args[@]+"${previous_args[@]}"}
         ls -lR _site
 
     - name: Upload Pages artifact
@@ -221,6 +293,27 @@ runs:
       run: |
         set -eu
         node scripts/verify_site.mjs --site _site --base-url "${PAGE_URL}"
+
+    # Only once the live site has been checked: the recovery page to hand to
+    # users after a rollback (see docs/firmware-updates.md, "Pulling a bad
+    # release"). A run that does not deploy prints nothing, since nothing is live.
+    - name: Name the recovery page
+      if: ${{ inputs.deploy == 'true' && steps.newer.outputs.skip != 'true' }}
+      shell: bash
+      env:
+        PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        TAG: ${{ inputs.tag }}
+        PREVIOUS_TAG: ${{ steps.prev.outputs.tag }}
+      run: |
+        set -eu
+        base="${PAGE_URL%/}"
+        if [ -n "${PREVIOUS_TAG}" ]; then
+          line="First-flash page for the previous release ${PREVIOUS_TAG}: ${base}/previous/${PREVIOUS_TAG}/flash.html"
+        else
+          line="No release is older than ${TAG}, so there is no previous-release page; ${base}/flash.html installs ${TAG}."
+        fi
+        echo "${line}"
+        echo "${line}" >> "${GITHUB_STEP_SUMMARY}"
 
     - name: Keep the site as a run artifact
       if: ${{ inputs.deploy != 'true' && steps.newer.outputs.skip != 'true' }}

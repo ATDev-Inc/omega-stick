@@ -1169,6 +1169,29 @@
     return FEED_URL;
   }
 
+  // Where the console's "first-flash page" links go. Served from the project's
+  // own Pages site it is the flash.html beside this console's own directory,
+  // so a console kept for an earlier release (previous/<tag>/console/) sends
+  // people to that release's installer, never to the current one; anywhere
+  // else the published page is used.
+  function firstFlashUrlFor(locationHref) {
+    try {
+      const u = new URL(String(locationHref));
+      if (u.origin === PAGES_ORIGIN && u.pathname.indexOf(PAGES_BASE) === 0) {
+        return new URL("../flash.html", u.origin + u.pathname).href;
+      }
+    } catch (_) { /* fall through */ }
+    return FIRST_FLASH_URL;
+  }
+  // The console's two kinds of first-flash link. `recovery` (the hints shown
+  // when a stick will not connect) reinstalls this console's own release:
+  // firstFlashUrlFor. `update` (next to NO_USB_UPDATES_NOTE, "New versions are
+  // installed from the first-flash page") must offer the newest release, so it
+  // is always the main page, even from a console kept for an earlier release.
+  function firstFlashLinks(locationHref) {
+    return { recovery: firstFlashUrlFor(locationHref), update: FIRST_FLASH_URL };
+  }
+
   // Whether the console page should register its offline service worker
   // (site/console-sw.js, published as /omega-stick/console/sw.js). Only on the
   // project's own Pages site over https at the console path: never from
@@ -1655,7 +1678,7 @@
     SENSOR_NOT_OBSERVED, SENSOR_POLL_MS, SENSOR_WAIT_MS, SENSOR_DWELL_MS, describeSensorState,
     CALIBRATION_USABLE, CALIBRATION_NEEDED, CALIBRATION_NEEDED_NOTICE, calibrationNotice, describeCalibrationState,
     describeUpdateError, formatProgress, formatBytes,
-    FIRST_FLASH_URL, NO_USB_UPDATES_NOTE, usbUpdatesUnavailable, decideOutcomeNoUpdates,
+    FIRST_FLASH_URL, firstFlashUrlFor, firstFlashLinks, NO_USB_UPDATES_NOTE, usbUpdatesUnavailable, decideOutcomeNoUpdates,
     HEADER_SIZE, CRC_SIZE, MAX_PAYLOAD, MAX_FRAME,
     MODULE_CALIBRATION, MODULE_DISCOVERY, T_LIST_MODULES, PROTOCOL_ID, PROTOCOL_VERSION,
     FLAGS_REQUEST, FLAGS_REPLY_BIT, FLAG_CORRELATION,
