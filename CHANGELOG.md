@@ -17,7 +17,7 @@ what each part of the number means and how a release is cut.
   offline copy, and it offers the newest full release for firmware updates.
   It is refreshed on every Pages deploy, and on each push to `main` that
   changes the console.
-  ([#TBD](https://github.com/ATDev-Inc/omega-stick/pull/TBD))
+  ([#156](https://github.com/ATDev-Inc/omega-stick/pull/156))
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the
   page opens again with no internet, so you can still connect the stick and
