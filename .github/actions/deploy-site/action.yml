@@ -156,12 +156,13 @@ runs:
           --pattern SHA256SUMS \
           --pattern 'omega_stick-*.bin'
 
-    # The first-flash page can also install the previous full release and
-    # links the console from that same release, so recovery from a bad release
-    # does not depend on the bad release's console. The previous release is the
-    # newest full release below this one; it is checked like this one (sign-off,
-    # the tag's commit, the attached files' digests), and any failure here
-    # fails the deploy. With no earlier full release the site is built without it.
+    # The previous full release is published as a small site of its own under
+    # previous/<tag>/ (its pages, console and firmware), with a pointer at
+    # previous/latest.json that the first-flash page links to, so recovery from
+    # a bad release does not depend on the bad release's console. It is the
+    # newest full release below this one, checked like this one (sign-off, the
+    # tag's commit, the attached files' digests); any failure here fails the
+    # deploy. With no earlier full release the site is built without it.
     - name: Pick the previous full release
       id: prev
       if: ${{ steps.newer.outputs.skip != 'true' }}
@@ -204,7 +205,7 @@ runs:
           --tag-commit "${sha}"
         echo "commit=${sha}" >> "${GITHUB_OUTPUT}"
 
-    - name: Check out the previous release's console
+    - name: Check out the previous release's pages and console
       if: ${{ steps.prev_check.outputs.commit != '' && steps.newer.outputs.skip != 'true' }}
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -212,6 +213,7 @@ runs:
         path: _previous_tree
         persist-credentials: false
         sparse-checkout: |
+          site
           components/omega_calibration/web
 
     - name: Download the previous release's firmware files
@@ -260,6 +262,14 @@ runs:
           ${id_args[@]+"${id_args[@]}"} \
           ${previous_args[@]+"${previous_args[@]}"}
         ls -lR _site
+        # The previous release's own first-flash page, which a maintainer can
+        # hand to users after a rollback.
+        if [ -n "${PREVIOUS_TAG}" ]; then
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          url="https://${owner}.github.io/${GITHUB_REPOSITORY#*/}/previous/${PREVIOUS_TAG}/flash.html"
+          echo "First-flash page for the previous release ${PREVIOUS_TAG}: ${url}"
+          echo "First-flash page for the previous release ${PREVIOUS_TAG}: ${url}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
 
     - name: Upload Pages artifact
       if: ${{ inputs.deploy == 'true' && steps.newer.outputs.skip != 'true' }}
