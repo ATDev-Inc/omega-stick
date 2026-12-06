@@ -119,7 +119,14 @@ which checks the release's sign-off (v0.1.0 and v0.1.1 predate it and are
 allowed by name), checks out the verified commit and runs
 [scripts/assemble_site.mjs](scripts/assemble_site.mjs) (see
 [docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site)).
-It never builds or writes to the release. Do not make a release from the
+It never builds or writes to the release. Every deploy also puts `/next/` on
+the site, the console from the current head of `main` (`--next-tree` of
+`assemble_site.mjs`, no service worker), and
+[pages_next.yml](.github/workflows/pages_next.yml) ("Update development
+console", on a push to `main` that touches `components/omega_calibration/web/`)
+redeploys the newest full release unchanged with a fresh `/next/`. After
+pulling a bad release, mark it pre-release first, or the next such push would
+put it back. Do not make a release from the
 GitHub UI: without the marker it is refused. There are no release candidates.
 [pages_redeploy.yml](.github/workflows/pages_redeploy.yml) ("Redeploy Pages
 site") is run by hand to put an earlier full release back on Pages (see
@@ -156,7 +163,8 @@ components/omega_control/     pure, host-tested control-loop logic (nudge clicks
                               recalibration gate) for both modes
 site/                         GitHub Pages landing page, first-flash page (ESP Web Tools) and console service worker, published by release_publish.yml
 scripts/                      release_feed.mjs: builds latest.json, manifest.json and SHA256SUMS for the Pages site;
-                              assemble_site.mjs: builds the Pages site for a release tag from its source tree and attached files;
+                              assemble_site.mjs: builds the Pages site for a release tag from its source tree and attached files,
+                              plus /next/ (the console from main) when given a second tree;
                               verify_site.mjs: after a deploy, checks the live Pages site against the built one;
                               fuzz_seeds.mjs: regenerates the golden-derived fuzz seeds
 tests/host/                   desktop unit tests against the real espp code (stubs only for the OTA headers)

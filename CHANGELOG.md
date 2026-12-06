@@ -11,6 +11,13 @@ what each part of the number means and how a release is cut.
 
 ### Added
 
+- **A development console at `/next/`.** Anyone running a development build can
+  open <https://atdev-inc.github.io/omega-stick/next/>, the console from the
+  newest `main`, instead of waiting for the next full release. It has no
+  offline copy, and it offers the newest full release for firmware updates.
+  It is refreshed on every Pages deploy, and on each push to `main` that
+  changes the console.
+  ([#TBD](https://github.com/ATDev-Inc/omega-stick/pull/TBD))
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the
   page opens again with no internet, so you can still connect the stick and

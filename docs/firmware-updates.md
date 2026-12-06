@@ -261,6 +261,7 @@ release") after testing, with the draft's release id, publishes the draft and de
 | `/` | Landing page |
 | `/console/` | A copy of the calibration console |
 | `/console/sw.js` | Service worker that keeps the console page available offline |
+| `/next/` | The console from the newest `main`, for development builds (see below) |
 | `/flash.html` | First flash and recovery, using ESP Web Tools 10.4.0 |
 | `/firmware/omega_stick-X.Y.Z.bin` | App image, for console updates |
 | `/firmware/omega_stick-X.Y.Z-full.bin` | Merged bootloader, partition table and app, written at offset 0 |
@@ -307,6 +308,26 @@ release, skips with a warning and leaves Pages alone. To put such a release
 on the site, run "Redeploy Pages site" by hand, which is an intentional
 rollback.
 
+`/next/` is the same console page built from the head of `main` instead of the
+release's tag, for people running a development build whose firmware may be
+ahead of the released console. It may be ahead of the released firmware too. It
+has no service worker (caches are shared by the whole origin, and the one at
+`/console/` deletes other console caches), and it reads the release feed at
+`/firmware/latest.json`, so it offers the newest full release, not a build from
+`main`. It has to live at exactly `/next/`: there the console does not register
+a service worker and its feed URL resolves to the release feed. Every deploy
+refreshes it: the action looks up `main`'s head when the deploy's turn comes
+(inside the lock, so a queued deploy never publishes an older head), checks out
+only the console from that commit, and logs and summarises the commit. A
+release, a redeploy and a dry run therefore all carry `/next/`, and none wipes
+it. A push to `main` that touches `components/omega_calibration/web/` runs
+[pages_next.yml](../.github/workflows/pages_next.yml) ("Update development
+console"), which deploys the newest full release unchanged, with the new
+`/next/`; a run whose commit is no longer the head of `main` does nothing,
+because a newer push deploys instead. This is why the first step of
+[Pulling a bad release](#pulling-a-bad-release), marking the release
+pre-release, matters: until then the next push to `main` would put it back.
+
 The "Redeploy Pages site" workflow
 ([pages_redeploy.yml](../.github/workflows/pages_redeploy.yml)) runs the same
 action by hand for any full release (see
@@ -319,7 +340,7 @@ After deploying, the action runs
 [scripts/verify_site.mjs](../scripts/verify_site.mjs), which fetches every file
 of the assembled site from the live URL and requires it to match byte for byte
 (and `/console/sw.js` to be absent when the tag has no service worker). It also
-fetches the directory URL of every `index.html` (`/` and `/console/`), which
+fetches the directory URL of every `index.html` (`/`, `/console/` and `/next/`), which
 is what users open. Pages caches responses for 10 minutes, so it retries for
 up to 12 minutes; once everything has matched it makes one more full pass, and
 only a pass where every target matches counts. No request outlives the
