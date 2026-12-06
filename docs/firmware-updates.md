@@ -260,7 +260,6 @@ release") after testing, with the draft's release id, publishes the draft and de
 | --- | --- |
 | `/` | Landing page |
 | `/console/` | A copy of the calibration console |
-| `/next/` | The development console, from the newest `main`. The console links to it when a stick runs a newer console protocol, or a development build |
 | `/console/sw.js` | Service worker that keeps the console page available offline |
 | `/flash.html` | First flash and recovery, using ESP Web Tools 10.4.0 |
 | `/firmware/omega_stick-X.Y.Z.bin` | App image, for console updates |
