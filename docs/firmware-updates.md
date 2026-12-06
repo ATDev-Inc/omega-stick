@@ -577,6 +577,16 @@ The version is embedded in the image's `esp_app_desc_t` and shown in two places:
 - **Console, Firmware section:** version, build date and time, ESP-IDF version,
   running and boot partitions, and the first 8 characters of the ELF SHA-256.
 
+The version also picks the page Chrome offers to open when the stick is plugged
+in (the WebUSB landing page, `webusb_landing_page()` in
+[webusb_landing.hpp](../components/omega_calibration/include/webusb_landing.hpp)):
+a release build (`0.1.0`) points at the released console,
+<https://atdev-inc.github.io/omega-stick/console/>; any build with build
+metadata (`0.1.0+1a2b3c4`, `.dirty`, `+unknown`) points at the development
+console built from `main`, <https://atdev-inc.github.io/omega-stick/next/>.
+Sticks flashed before this change keep the `/console/` address they were built
+with.
+
 The console's Copy button puts a one-line summary on the clipboard:
 
 ```
