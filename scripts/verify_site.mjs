@@ -3,8 +3,9 @@
 // exactly what was deployed. Every file under --site must come back from
 // --base-url byte for byte (sha256 and size), and the optional files the tag
 // did not have (console/sw.js, and previous/latest.json when there is no
-// previous release) must not be served at all (a 404). It catches a deploy that did not take, a stale CDN copy, and a leftover file
-// from a newer release.
+// previous release) must not be served at all (a 404). It catches a deploy
+// that did not take, a stale CDN copy, and a leftover file from a newer
+// release.
 //
 // No dependencies (Node 22 or newer, global fetch). The pure parts are
 // exported so tests/web/verify_site.test.js can exercise them; the file I/O
@@ -21,8 +22,9 @@
 // live site matches, 1 when it does not or the arguments are bad.
 // .nojekyll is not checked (Pages does not serve it).
 //
-// Every index.html also gets a directory target ("/", "console/", and previous/<tag>/ and previous/<tag>/console/), which
-// must serve the same bytes: that is the URL users and the stick open. Once
+// Every index.html also gets a directory target ("/", "console/", and with a
+// previous release previous/<tag>/ and previous/<tag>/console/), which must
+// serve the same bytes: that is the URL users and the stick open. Once
 // every target has matched, one more pass fetches them all again, and only a
 // pass where all of them match counts, so matches from different moments
 // cannot combine. No request outlives the deadline (headers and body both),
@@ -79,9 +81,10 @@ function listFiles(dir, prefix = "") {
   return found;
 }
 
+const PREVIOUS_POINTER = "previous/latest.json";
+
 // Reads --site: the files that must be served (with sha256 and size) and the
 // optional tree files that are not in it and so must not be served.
-const PREVIOUS_POINTER = "previous/latest.json";
 
 export function expectedSite(siteDir) {
   let isDir = false;
