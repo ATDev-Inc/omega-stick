@@ -24,7 +24,7 @@ const sha = (bytes) => require("node:crypto").createHash("sha256").update(bytes)
 
 // Builds <root>/site with the real assemble_site.mjs, and an empty <root>/live
 // that the local server serves.
-async function fixture({ withSw = false } = {}) {
+async function fixture({ withSw = false, withPrevious = false } = {}) {
   const feed = await import(feedUrl);
   const asm = await import(asmUrl);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "verify-site-"));
@@ -62,7 +62,38 @@ async function fixture({ withSw = false } = {}) {
     JSON.stringify({ tagName: TAG, isDraft: false, isPrerelease: false, assets })
   );
   const site = path.join(root, "site");
-  asm.run({ tree, firmware: fw, release: releaseFile, tag: TAG, out: site });
+  const asmArgs = { tree, firmware: fw, release: releaseFile, tag: TAG, out: site };
+  if (withPrevious) {
+    // An older release with its own tree and feed files, as the deploy stages it.
+    const PTAG = "v0.1.1";
+    const pfw = path.join(root, "previous-firmware");
+    fs.mkdirSync(pfw);
+    feed.run({
+      app: path.join(root, "app.bin"),
+      full: path.join(root, "full.bin"),
+      version: PTAG.slice(1),
+      tag: PTAG,
+      "notes-url": "https://example.test/notes",
+      "published-at": "2026-10-01T12:00:00Z",
+      out: pfw,
+    });
+    const passets = fs.readdirSync(pfw).map((name) => {
+      const bytes = fs.readFileSync(path.join(pfw, name));
+      return { name, size: bytes.length, digest: `sha256:${sha(bytes)}` };
+    });
+    const preleaseFile = path.join(root, "previous-release.json");
+    fs.writeFileSync(
+      preleaseFile,
+      JSON.stringify({ tagName: PTAG, isDraft: false, isPrerelease: false, assets: passets })
+    );
+    Object.assign(asmArgs, {
+      "previous-tag": PTAG,
+      "previous-tree": tree,
+      "previous-firmware": pfw,
+      "previous-release": preleaseFile,
+    });
+  }
+  asm.run(asmArgs);
 
   const live = path.join(root, "live");
   fs.cpSync(site, live, { recursive: true });
@@ -358,8 +389,45 @@ test("console/sw.js served with 200 fails when the site lacks it, and 404 passes
 test("when the site has console/sw.js it must be served, and is not a must-be-absent path", async () => {
   await withFixture({ withSw: true }, async (fx) => {
     const m = await import(verUrl);
-    assert.deepEqual(m.expectedSite(fx.site).absent, []);
+    assert.deepEqual(m.expectedSite(fx.site).absent, ["previous/latest.json"]);
     assert.equal((await runVerify(fx)).outcome.ok, true);
+  });
+});
+
+test("without a previous release, previous/latest.json served with 200 fails, and 404 passes", async () => {
+  await withFixture({}, async (fx) => {
+    const m = await import(verUrl);
+    assert.ok(m.expectedSite(fx.site).absent.includes("previous/latest.json"));
+    fs.mkdirSync(path.join(fx.live, "previous"));
+    fs.writeFileSync(path.join(fx.live, "previous", "latest.json"), "{}");
+    const bad = await runVerify(fx, { timeoutS: 60 });
+    assert.equal(bad.outcome.ok, false);
+    assert.match(
+      bad.reportLines.join("\n"),
+      /previous\/latest\.json: served, but this release does not have it/
+    );
+    fs.rmSync(path.join(fx.live, "previous"), { recursive: true });
+    const good = await runVerify(fx);
+    assert.equal(good.outcome.ok, true);
+    assert.match(good.reportLines.join("\n"), /previous\/latest\.json {2}absent {2}ok/);
+  });
+});
+
+test("with a previous release: its pointer is byte checked, and its directory URLs are probed", async () => {
+  await withFixture({ withPrevious: true }, async (fx) => {
+    const m = await import(verUrl);
+    const { files, absent } = m.expectedSite(fx.site);
+    assert.deepEqual(absent, ["console/sw.js"]);
+    const paths = files.map((f) => f.path);
+    for (const p of ["previous/latest.json", "previous/v0.1.1/", "previous/v0.1.1/console/"]) {
+      assert.ok(paths.includes(p), p);
+    }
+    assert.equal(files.find((f) => f.path === "previous/v0.1.1/console/").url, "previous/v0.1.1/console/");
+    assert.equal((await runVerify(fx)).outcome.ok, true);
+    fx.state.override = (u) => (u === "/omega-stick/previous/latest.json" ? 404 : undefined);
+    const gone = await runVerify(fx, { timeoutS: 60 });
+    assert.equal(gone.outcome.ok, false);
+    assert.match(gone.reportLines.join("\n"), /previous\/latest\.json: HTTP 404/);
   });
 });
 
