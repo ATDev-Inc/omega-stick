@@ -323,8 +323,9 @@ release, a redeploy and a dry run therefore all carry `/next/`, and none wipes
 it. A push to `main` that touches `components/omega_calibration/web/` runs
 [pages_next.yml](../.github/workflows/pages_next.yml) ("Update development
 console"), which deploys the newest full release unchanged, with the new
-`/next/`; a run whose commit is no longer the head of `main` does nothing,
-because a newer push deploys instead. This is why the first step of
+`/next/`. It does not skip when `main` has moved on: a later push that does not
+touch the console starts no run, so the queued run is what brings `/next/` up
+to date (from `main`'s head at that moment). This is why the first step of
 [Pulling a bad release](#pulling-a-bad-release), marking the release
 pre-release, matters: until then the next push to `main` would put it back.
 

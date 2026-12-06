@@ -61,28 +61,13 @@ jobs:
           node-version: 24
           package-manager-cache: false # this workflow publishes; never restore a cache into it
 
-      # The deploy takes /next/ from the head of the default branch when its
-      # turn comes, so a run for a commit that is no longer the head would
-      # only repeat what a newer push is already deploying.
-      - name: Skip when a newer push exists
-        id: head
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_SHA: ${{ github.sha }}
-        run: |
-          set -eu
-          branch="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch)"
-          head="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${branch}" --jq .sha)"
-          if [ "${head}" != "${RUN_SHA}" ]; then
-            echo "::notice::${RUN_SHA} is no longer the head of ${branch} (${head}), so this run did nothing: the newer push deploys /next/."
-            echo "skip=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "skip=false" >> "${GITHUB_OUTPUT}"
-          fi
-
+      # No check that this run's commit is still the head of main: the deploy
+      # takes /next/ from main's head when its turn in the lock comes, and a
+      # later push that does not touch the console starts no run of its own,
+      # so skipping here could leave /next/ stale. A run for an older commit
+      # just publishes the current head again, which is harmless.
       - name: Find the newest full release
         id: release
-        if: ${{ steps.head.outputs.skip != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -101,7 +86,6 @@ jobs:
 
       - name: Assemble and deploy
         id: site
-        if: ${{ steps.head.outputs.skip != 'true' }}
         uses: ./.github/actions/deploy-site
         with:
           tag: ${{ steps.release.outputs.tag }}
