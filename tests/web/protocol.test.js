@@ -742,6 +742,21 @@ test("version notice: newer protocol on /next/ says reload and has no link", () 
     assert.equal(n.level, "warn");
     assert.equal(n.linkUrl, null);
     assert.match(n.text, /Reload this page/);
+    // Branch firmware can be ahead of main, so reloading /next/ may not help.
+    assert.match(n.text, /components\/omega_calibration\/web\/calibration_console\.html from the checkout/);
+  }
+});
+
+test("version notice: the warning off /next/ explains the handoff and the branch case", () => {
+  const n = vn({ deviceProtocolVersion: 3 });
+  assert.match(n.text, /closes this connection/);
+  assert.match(n.text, /from the checkout it was built from/);
+});
+
+test("version notice: no compatibility promise without a known, matching protocol", () => {
+  // Older firmware (protocol v1), and legacy discovery without a protocol version.
+  for (const proto of [1, 0, undefined]) {
+    assert.equal(vn({ deviceProtocolVersion: proto, firmwareVersion: "0.1.0+fc05d71" }), null, String(proto));
   }
 });
 
@@ -785,5 +800,8 @@ test("version banner elements exist in the console page", () => {
   for (const id of ["versionBanner", "versionBannerText", "versionBannerLink"]) {
     assert.ok(html.includes('id="' + id + '"'), id);
   }
-  assert.match(html, /id="versionBannerLink"[^>]*target="_blank"[^>]*rel="noopener"/);
+  // Same tab: a second tab could not open the serial port this page holds.
+  assert.doesNotMatch(html, /id="versionBannerLink"[^>]*target=/);
+  // Readable in both themes, visited or not.
+  assert.match(html, /\.version-banner \.version-link, \.version-banner \.version-link:visited \{ color: var\(--text\); \}/);
 });

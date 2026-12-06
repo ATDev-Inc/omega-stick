@@ -1661,22 +1661,32 @@
     const mine = Number(opts.consoleProtocolVersion) || 0;
     const fw = typeof opts.firmwareVersion === "string" ? opts.firmwareVersion.trim() : "";
     const onNext = isNextConsole(opts.locationHref);
+    // Firmware built from a branch can be ahead of main, and then /next/ is
+    // too old as well: the console in that checkout is the one that matches.
+    const BRANCH_HINT = "If the warning stays on the development console, the firmware was built from code newer than main: " +
+      "open components/omega_calibration/web/calibration_console.html from the checkout it was built from.";
+    // The link replaces this page in the same tab, so this page's connection
+    // closes and the port is free for the new page (a second tab could not
+    // open a serial port this one still holds).
+    const HANDOFF = "Opening it closes this connection; connect the stick again there.";
     if (dev > mine) {
       const text = "This stick's firmware is newer than this console (it speaks console protocol v" + dev +
         ", this console speaks v" + mine + "), so some settings may not work or may be refused. " +
-        (onNext ? "Reload this page to get the newest console."
-                : "Open the console that matches it.");
+        (onNext ? "Reload this page to get the newest console. " + BRANCH_HINT
+                : "Open the development console, which may match it. " + HANDOFF + " " + BRANCH_HINT);
       return {
         level: "warn", text,
         linkUrl: onNext ? null : NEXT_CONSOLE_URL,
         linkText: onNext ? null : "Open the development console",
       };
     }
-    if (fw.indexOf("+") >= 0 && !onNext) {
+    // Only a protocol both sides advertise and share is known to work: older
+    // firmware, or discovery without a protocol version, gets no promise.
+    if (dev > 0 && dev === mine && fw.indexOf("+") >= 0 && !onNext) {
       return {
         level: "info",
         text: "This stick runs a development build (" + fw + "). This console works with it. " +
-          "The development console has the newest changes.",
+          "The development console has the newest changes. " + HANDOFF,
         linkUrl: NEXT_CONSOLE_URL,
         linkText: "Open the development console",
       };
