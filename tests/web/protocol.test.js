@@ -718,3 +718,109 @@ test("parseCalibrationProgress: tolerates short payloads and trailing bytes", ()
   // Unknown stage numbers keep working.
   assert.equal(P.parseCalibrationProgress(Uint8Array.of(42, 0)).stageName, "stage_42");
 });
+
+// ---------------------------------------------------------------------------
+// consoleVersionNotice (issue #144)
+// ---------------------------------------------------------------------------
+const NEXT = "https://atdev-inc.github.io/omega-stick/next/";
+const STABLE_HREF = "https://atdev-inc.github.io/omega-stick/console/";
+const vn = (o) => P.consoleVersionNotice({
+  deviceProtocolVersion: 2, consoleProtocolVersion: 2, firmwareVersion: "0.2.0", locationHref: STABLE_HREF, ...o });
+
+test("version notice: newer protocol warns and links to the development console", () => {
+  const n = vn({ deviceProtocolVersion: 3 });
+  assert.equal(n.level, "warn");
+  assert.equal(n.linkUrl, NEXT);
+  assert.match(n.text, /newer than this console/);
+  assert.match(n.text, /v3/);
+  assert.match(n.text, /v2/);
+});
+
+test("version notice: newer protocol on /next/ says reload and has no link", () => {
+  for (const href of [NEXT, NEXT + "index.html", NEXT + "?x=1#y"]) {
+    const n = vn({ deviceProtocolVersion: 3, locationHref: href });
+    assert.equal(n.level, "warn");
+    assert.equal(n.linkUrl, null);
+    assert.match(n.text, /Reload this page/);
+    // Branch firmware can be ahead of main, so reloading /next/ may not help.
+    assert.match(n.text, /components\/omega_calibration\/web\/calibration_console\.html from the checkout/);
+  }
+});
+
+test("version notice: the warning off /next/ explains the handoff and the branch case", () => {
+  const n = vn({ deviceProtocolVersion: 3 });
+  assert.match(n.text, /closes this connection/);
+  assert.match(n.text, /from the checkout it was built from/);
+});
+
+test("version notice: no compatibility promise without a known, matching protocol", () => {
+  // Older firmware (protocol v1), and legacy discovery without a protocol version.
+  for (const proto of [1, 0, undefined]) {
+    assert.equal(vn({ deviceProtocolVersion: proto, firmwareVersion: "0.1.0+fc05d71" }), null, String(proto));
+  }
+});
+
+test("version notice: development build on the same protocol is a calm hint", () => {
+  for (const fw of ["0.2.0+abc1234", "0.2.0+abc1234.dirty"]) {
+    const n = vn({ firmwareVersion: fw });
+    assert.equal(n.level, "info");
+    assert.equal(n.linkUrl, NEXT);
+    assert.ok(n.text.includes(fw));
+    assert.match(n.text, /works with it/);
+  }
+});
+
+test("version notice: nothing for release builds, /next/ dev builds or missing data", () => {
+  assert.equal(vn({}), null);
+  assert.equal(vn({ firmwareVersion: "0.2.0+abc", locationHref: NEXT }), null);
+  assert.equal(vn({ firmwareVersion: "" }), null);
+  assert.equal(vn({ firmwareVersion: undefined }), null);
+  assert.equal(vn({ deviceProtocolVersion: 0, firmwareVersion: "" }), null);
+  assert.equal(vn({ deviceProtocolVersion: undefined }), null);
+  assert.equal(vn({ deviceProtocolVersion: 1 }), null);
+  assert.equal(P.consoleVersionNotice(), null);
+});
+
+test("version notice: a file:// page still links to the hosted development console", () => {
+  assert.equal(vn({ deviceProtocolVersion: 3, locationHref: "file:///C:/x/calibration_console.html" }).linkUrl, NEXT);
+  assert.equal(vn({ firmwareVersion: "0.2.0+abc", locationHref: "not a url" }).linkUrl, NEXT);
+  // /next/ on another origin is not the development console.
+  assert.equal(vn({ deviceProtocolVersion: 3, locationHref: "https://example.com/omega-stick/next/" }).linkUrl, NEXT);
+});
+
+test("versionHandoffAllowed: the banner link is held while an update runs or settles, then offered again", () => {
+  const idle = { connectLocked: false, phase: null, uploading: false, downloading: false };
+  assert.equal(P.versionHandoffAllowed(idle), true);
+  // A failed check: the page waits to report which firmware booted.
+  assert.equal(P.versionHandoffAllowed({ ...idle, connectLocked: true, phase: "waiting_rollback" }), false);
+  for (const phase of ["running", "rebooting", "confirming", "switched_no_restart", "link_lost"]) {
+    assert.equal(P.versionHandoffAllowed({ ...idle, phase }), false, phase);
+  }
+  assert.equal(P.versionHandoffAllowed({ ...idle, uploading: true }), false);
+  assert.equal(P.versionHandoffAllowed({ ...idle, downloading: true }), false);
+  // Settled: offered again.
+  assert.equal(P.versionHandoffAllowed({ ...idle, phase: "done" }), true);
+  // The phases the console's controls lock include waiting_rollback.
+  const uc = P.updateControls({ connected: true, busy: false, latestBusy: false, reconnecting: false,
+                                phase: "waiting_rollback", pending: true, revert: { usable: false, reason: "" } });
+  assert.equal(P.versionHandoffAllowed({ ...idle, connectLocked: uc.connectLocked, phase: "waiting_rollback" }), false);
+  assert.ok(!/\u2014/.test(P.VERSION_HANDOFF_HELD_NOTE));
+});
+
+test("version notice: wording has no em dash", () => {
+  const all = [vn({ deviceProtocolVersion: 3 }), vn({ deviceProtocolVersion: 3, locationHref: NEXT }),
+               vn({ firmwareVersion: "0.2.0+abc" })];
+  for (const n of all) assert.ok(!/—/.test(n.text + (n.linkText || "")));
+});
+
+test("version banner elements exist in the console page", () => {
+  const html = require("node:fs").readFileSync(
+    path.join(__dirname, "..", "..", "components", "omega_calibration", "web", "calibration_console.html"), "utf8");
+  for (const id of ["versionBanner", "versionBannerText", "versionBannerLink"]) {
+    assert.ok(html.includes('id="' + id + '"'), id);
+  }
+  // Same tab: a second tab could not open the serial port this page holds.
+  assert.doesNotMatch(html, /id="versionBannerLink"[^>]*target=/);
+  // Readable in both themes, visited or not.
+  assert.match(html, /\.version-banner \.version-link, \.version-banner \.version-link:visited \{ color: var\(--text\); \}/);
+});
