@@ -46,6 +46,14 @@ what each part of the number means and how a release is cut.
 
 ### Changed
 
+- **Development builds open the development console when plugged in.** A stick
+  running a development build (its version ends in `+` and a commit id) now
+  points Chrome's "go to page" prompt at
+  <https://atdev-inc.github.io/omega-stick/next/>, the console built from the
+  newest `main`, which is more likely to match it. Release builds still point
+  at <https://atdev-inc.github.io/omega-stick/console/>. Sticks flashed before
+  this change keep the address they were built with.
+  ([#TBD](https://github.com/ATDev-Inc/omega-stick/pull/TBD))
 - **The joystick cap now screws on.** The cap could shift and fall off the
   joystick while in use. The joystick and topper models now have a screw
   thread; print both new parts together to get it. The holders and sockets
