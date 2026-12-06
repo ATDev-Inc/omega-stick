@@ -31,6 +31,12 @@ calibration and settings from a browser, then save them to the device. The
 firmware does not serve the page. Open the file directly from disk in a
 Chromium-based browser (Chrome or Edge), which provides WebUSB and Web Serial.
 
+After connecting, the console may show a banner under the connection
+buttons (`consoleVersionNotice()` in `omega_protocol.js`). A stick whose
+protocol version is newer than the console's gets a warning with a link to
+the development console at `/next/`; a development build (`X.Y.Z+<sha>`) on the
+same protocol gets a calm note; anything else shows nothing.
+
 ### Connecting
 
 The firmware exposes the console on two USB interfaces, and either one works:
