@@ -290,12 +290,14 @@ and step summary: the previous release's first-flash page, or, when there is
 no older release, the main `/flash.html`. A run that does not deploy (the
 rehearsals, a dry run) prints neither, since nothing it built is live.
 
-A console kept for an earlier release links its "first-flash page" hints to
-the `flash.html` beside its own directory when it is served from the Pages site
-(`firstFlashUrlFor` in
+A console kept for an earlier release links its connection-trouble hints
+("use the first-flash page instead") to the `flash.html` beside its own
+directory when it is served from the Pages site (`firstFlashLinks` in
 [omega_protocol.js](../components/omega_calibration/web/omega_protocol.js)), so
 a console under `/previous/vX.Y.Z/console/` sends people to that release's
-installer, not the current one. Consoles released before this change link the
+installer, not the current one. The link beside "New versions are installed
+from the first-flash page" (shown when a stick takes no updates over USB)
+always opens the main `/flash.html`, since that note is about upgrading. Consoles released before this change link the
 main `/flash.html` instead; files are copied byte for byte, so the copies of
 those consoles under `/previous/` keep that link.
 

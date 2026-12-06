@@ -596,6 +596,19 @@ test("firstFlashUrlFor: a console on Pages links the installer beside it, so an 
   }
 });
 
+test("firstFlashLinks: an archived console reinstalls its own release but sends upgrades to the main page", () => {
+  const base = "https://atdev-inc.github.io/omega-stick/";
+  const archived = P.firstFlashLinks(base + "previous/v0.2.0/console/");
+  assert.equal(archived.recovery, base + "previous/v0.2.0/flash.html");
+  // The note next to the update link promises new versions, so it must not
+  // open the archived installer.
+  assert.match(P.NO_USB_UPDATES_NOTE, /New versions are installed from the first-flash page/);
+  assert.equal(archived.update, P.FIRST_FLASH_URL);
+  assert.equal(new URL(archived.update).pathname, "/omega-stick/flash.html");
+  const current = P.firstFlashLinks(base + "console/");
+  assert.deepEqual(current, { recovery: base + "flash.html", update: P.FIRST_FLASH_URL });
+});
+
 test("decideOutcomeNoUpdates reports an installed image, not a failure or a rollback", () => {
   const o = P.decideOutcomeNoUpdates("0.1.0");
   assert.equal(o.state, "installed_no_updates");
