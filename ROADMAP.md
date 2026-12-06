@@ -23,8 +23,12 @@ release, D25 as amended), and a simulator for
 working without a board. All of it is covered by host, web and fuzz tests in
 CI, and only the update flow has run on hardware (2026-10-25). v0.1.0 was the
 first tagged release (2026-10-25), and v0.1.1 followed with a console fix
-(2026-10-26). See [README.md](README.md#project-status) for the short
-version.
+(2026-10-26). Since 2026-12-05 every release is built as a draft, tested on a
+stick and only then published, and the Pages site is built from the release and
+checked live after each deploy
+([docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site)).
+v0.2.0 is held until the XAC work (#114) lands. See
+[README.md](README.md#project-status) for the short version.
 
 ## Milestones
 
