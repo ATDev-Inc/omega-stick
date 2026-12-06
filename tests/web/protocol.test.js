@@ -583,6 +583,19 @@ test("the no-updates note names the first-flash page and the erase", () => {
   assert.equal(new URL(P.FIRST_FLASH_URL).pathname, "/omega-stick/flash.html");
 });
 
+test("firstFlashUrlFor: a console on Pages links the installer beside it, so an archived console never links the current one", () => {
+  const base = "https://atdev-inc.github.io/omega-stick/";
+  assert.equal(P.firstFlashUrlFor(base + "console/"), base + "flash.html");
+  assert.equal(P.firstFlashUrlFor(base + "console/index.html?x=1#y"), base + "flash.html");
+  assert.equal(P.firstFlashUrlFor(base + "previous/v0.2.0/console/"), base + "previous/v0.2.0/flash.html");
+  // Anywhere else: the published page.
+  for (const href of ["file:///C:/omega_stick_console.html", "http://localhost:8080/console/",
+                      "https://someone.github.io/omega-stick/console/", "https://atdev-inc.github.io/other/console/",
+                      "not a url"]) {
+    assert.equal(P.firstFlashUrlFor(href), P.FIRST_FLASH_URL);
+  }
+});
+
 test("decideOutcomeNoUpdates reports an installed image, not a failure or a rollback", () => {
   const o = P.decideOutcomeNoUpdates("0.1.0");
   assert.equal(o.state, "installed_no_updates");
