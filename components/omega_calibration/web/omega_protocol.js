@@ -982,6 +982,17 @@
     return ["running", "rebooting", "confirming", "switched_no_restart", "link_lost"].includes(s.phase);
   }
 
+  // Whether the version banner's link to another console may be followed now.
+  // It replaces this page, which ends this connection, so it is held while a
+  // firmware update is running or settling (the phases that lock Connect and
+  // Disconnect, including waiting_rollback, whose reconnect reports which
+  // firmware booted, or that would warn before unload) and offered again once
+  // the update settles. s: { connectLocked, phase, uploading, downloading }.
+  const VERSION_HANDOFF_HELD_NOTE = "The link comes back once the firmware update has finished.";
+  function versionHandoffAllowed(s) {
+    return !s.connectLocked && !shouldWarnBeforeUnload(s);
+  }
+
   // Wording shown when a check failed and MARK_VALID was not sent.
   function confirmFailureNotice(message) {
     return message + " The new firmware was not confirmed. The device goes back to the previous firmware by " +
@@ -1706,6 +1717,7 @@
     REVERTIBLE_STATES, PARTIAL_SLOT_NOTE, revertAvailability, describePrevState,
     RECONNECT_WINDOW_MS, updateActive, resumesOnReconnect, reconnectDeadline, reconnectWaitText,
     PENDING_FLASH_REASON, updateControls, afterLinkLoss, decideAfterFinishTimeout, shouldWarnBeforeUnload,
+    versionHandoffAllowed, VERSION_HANDOFF_HELD_NOTE,
     classifyFetchError, describeFeedFailure, describeDownloadFailure,
     SENSOR_NOT_OBSERVED, SENSOR_POLL_MS, SENSOR_WAIT_MS, SENSOR_DWELL_MS, describeSensorState,
     CALIBRATION_USABLE, CALIBRATION_NEEDED, CALIBRATION_NEEDED_NOTICE, calibrationNotice, describeCalibrationState,

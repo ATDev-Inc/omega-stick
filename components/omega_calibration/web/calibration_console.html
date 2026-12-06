@@ -1902,6 +1902,17 @@
     return ["running", "rebooting", "confirming", "switched_no_restart", "link_lost"].includes(s.phase);
   }
 
+  // Whether the version banner's link to another console may be followed now.
+  // It replaces this page, which ends this connection, so it is held while a
+  // firmware update is running or settling (the phases that lock Connect and
+  // Disconnect, including waiting_rollback, whose reconnect reports which
+  // firmware booted, or that would warn before unload) and offered again once
+  // the update settles. s: { connectLocked, phase, uploading, downloading }.
+  const VERSION_HANDOFF_HELD_NOTE = "The link comes back once the firmware update has finished.";
+  function versionHandoffAllowed(s) {
+    return !s.connectLocked && !shouldWarnBeforeUnload(s);
+  }
+
   // Wording shown when a check failed and MARK_VALID was not sent.
   function confirmFailureNotice(message) {
     return message + " The new firmware was not confirmed. The device goes back to the previous firmware by " +
@@ -2626,6 +2637,7 @@
     REVERTIBLE_STATES, PARTIAL_SLOT_NOTE, revertAvailability, describePrevState,
     RECONNECT_WINDOW_MS, updateActive, resumesOnReconnect, reconnectDeadline, reconnectWaitText,
     PENDING_FLASH_REASON, updateControls, afterLinkLoss, decideAfterFinishTimeout, shouldWarnBeforeUnload,
+    versionHandoffAllowed, VERSION_HANDOFF_HELD_NOTE,
     classifyFetchError, describeFeedFailure, describeDownloadFailure,
     SENSOR_NOT_OBSERVED, SENSOR_POLL_MS, SENSOR_WAIT_MS, SENSOR_DWELL_MS, describeSensorState,
     CALIBRATION_USABLE, CALIBRATION_NEEDED, CALIBRATION_NEEDED_NOTICE, calibrationNotice, describeCalibrationState,
@@ -2668,6 +2680,7 @@
       calibrationNotice, describeCalibrationState,
       revertAvailability, describePrevState, reconnectDeadline, reconnectWaitText, resumesOnReconnect,
       PENDING_FLASH_REASON, updateControls, afterLinkLoss, decideAfterFinishTimeout, shouldWarnBeforeUnload,
+      versionHandoffAllowed, VERSION_HANDOFF_HELD_NOTE,
       RECONNECT_WINDOW_MS, classifyFetchError, describeFeedFailure, describeDownloadFailure,
       describeUpdateError, formatProgress, formatBytes,
       FIRST_FLASH_URL, NO_USB_UPDATES_NOTE, usbUpdatesUnavailable, decideOutcomeNoUpdates,
@@ -3109,6 +3122,10 @@
         pending: !!(fwInfo && fwInfo.pending), revert: revertAvailability(fwInfo),
       });
       const linkLocked = uc.connectLocked;
+      const handoffOk = versionHandoffAllowed({
+        connectLocked: uc.connectLocked, phase: upd ? upd.phase : null, uploading, downloading: latestBusy && busy,
+      });
+      if (handoffOk !== versionHandoffOk) { versionHandoffOk = handoffOk; renderVersionBanner(); }
       const linkTitle = linkLocked ? "Not available while a firmware update is in progress" : "";
       if (navigator.usb) els.usbBtn.disabled = (connected && transport.kind !== "usb") || simConnecting || linkLocked;
       if (navigator.serial) els.serialBtn.disabled = (connected && transport.kind !== "serial") || simConnecting || linkLocked;
@@ -3274,15 +3291,27 @@
 
     let discoveryFw = ""; // firmware string from the dispatcher discovery reply
     // The console/firmware version banner (issue #144); null hides and clears it.
+    let versionNotice = null;
+    let versionHandoffOk = true;
     function showVersionBanner(notice) {
+      versionNotice = notice;
+      renderVersionBanner();
+    }
+    // The link is held (hidden, with a note) while a firmware update is in
+    // progress or settling, since following it ends this connection; updateUI
+    // re-renders it as the update moves on (versionHandoffAllowed).
+    function renderVersionBanner() {
+      const notice = versionNotice;
       const b = els.versionBanner, a = els.versionBannerLink;
       b.hidden = !notice;
       b.classList.toggle("warn", !!notice && notice.level === "warn");
       b.setAttribute("role", notice && notice.level === "warn" ? "alert" : "status");
-      els.versionBannerText.textContent = notice ? notice.text : "";
-      a.hidden = !(notice && notice.linkUrl);
-      a.textContent = notice && notice.linkText || "";
-      if (notice && notice.linkUrl) a.href = notice.linkUrl; else a.removeAttribute("href");
+      const held = !!(notice && notice.linkUrl) && !versionHandoffOk;
+      els.versionBannerText.textContent = notice ? notice.text + (held ? " " + VERSION_HANDOFF_HELD_NOTE : "") : "";
+      const offer = !!(notice && notice.linkUrl) && !held;
+      a.hidden = !offer;
+      a.textContent = offer ? notice.linkText || "" : "";
+      if (offer) a.href = notice.linkUrl; else a.removeAttribute("href");
     }
 
     async function checkModulePresent() {

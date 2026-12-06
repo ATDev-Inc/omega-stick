@@ -788,6 +788,25 @@ test("version notice: a file:// page still links to the hosted development conso
   assert.equal(vn({ deviceProtocolVersion: 3, locationHref: "https://example.com/omega-stick/next/" }).linkUrl, NEXT);
 });
 
+test("versionHandoffAllowed: the banner link is held while an update runs or settles, then offered again", () => {
+  const idle = { connectLocked: false, phase: null, uploading: false, downloading: false };
+  assert.equal(P.versionHandoffAllowed(idle), true);
+  // A failed check: the page waits to report which firmware booted.
+  assert.equal(P.versionHandoffAllowed({ ...idle, connectLocked: true, phase: "waiting_rollback" }), false);
+  for (const phase of ["running", "rebooting", "confirming", "switched_no_restart", "link_lost"]) {
+    assert.equal(P.versionHandoffAllowed({ ...idle, phase }), false, phase);
+  }
+  assert.equal(P.versionHandoffAllowed({ ...idle, uploading: true }), false);
+  assert.equal(P.versionHandoffAllowed({ ...idle, downloading: true }), false);
+  // Settled: offered again.
+  assert.equal(P.versionHandoffAllowed({ ...idle, phase: "done" }), true);
+  // The phases the console's controls lock include waiting_rollback.
+  const uc = P.updateControls({ connected: true, busy: false, latestBusy: false, reconnecting: false,
+                                phase: "waiting_rollback", pending: true, revert: { usable: false, reason: "" } });
+  assert.equal(P.versionHandoffAllowed({ ...idle, connectLocked: uc.connectLocked, phase: "waiting_rollback" }), false);
+  assert.ok(!/\u2014/.test(P.VERSION_HANDOFF_HELD_NOTE));
+});
+
 test("version notice: wording has no em dash", () => {
   const all = [vn({ deviceProtocolVersion: 3 }), vn({ deviceProtocolVersion: 3, locationHref: NEXT }),
                vn({ firmwareVersion: "0.2.0+abc" })];
