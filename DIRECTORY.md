@@ -18,7 +18,7 @@ Generated build output (`build/`, `build-host/`, `managed_components/`,
 | [CHANGELOG.md](CHANGELOG.md) | User-facing changes per release (Keep a Changelog style) |
 | [ROADMAP.md](ROADMAP.md) | Planned milestones in dependency order, and the decisions that shape them |
 | [TODO.md](TODO.md) | The maintainers' working task list behind the roadmap |
-| [SECURITY.md](SECURITY.md) | How to report a vulnerability, and the security controls in place |
+| [SECURITY.md](SECURITY.md) | How to report a vulnerability, and what is in scope |
 | [SUPPORT.md](SUPPORT.md) | Where to ask for help |
 | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Community code of conduct |
 | [LICENSE](LICENSE) | MIT license |
@@ -150,6 +150,8 @@ console and the firmware files; see
 | [.github/workflows/package_main.yml](.github/workflows/package_main.yml) | Builds `main` for CI artifacts: firmware, the merged full-flash image and packaged programmers |
 | [.github/workflows/release_prepare.yml](.github/workflows/release_prepare.yml) | "Prepare release" (run by hand on `main`): builds and creates a draft release with every file, a test checklist and a sign-off marker |
 | [.github/workflows/release_publish.yml](.github/workflows/release_publish.yml) | "Publish release" (run by hand after testing the draft): checks the draft against the sign-off, publishes it and deploys the Pages site |
+| [.github/workflows/pages_redeploy.yml](.github/workflows/pages_redeploy.yml) | "Redeploy Pages site" (run by hand): puts an earlier full release back on Pages; on pull requests that touch the deploy tooling it rebuilds the oldest and newest full release without deploying |
+| [.github/actions/deploy-site/](.github/actions/deploy-site/action.yml) | Composite action every Pages deploy goes through: checks the release's sign-off, assembles the site with `assemble_site.mjs`, deploys it and checks it live |
 | [.github/workflows/size_delta.yml](.github/workflows/size_delta.yml) | Firmware size report on pull requests |
 | [.github/workflows/static_analysis.yml](.github/workflows/static_analysis.yml) | cppcheck |
 | [.github/workflows/security.yml](.github/workflows/security.yml) | gitleaks secret scan and zizmor workflow audit |

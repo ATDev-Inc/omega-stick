@@ -68,7 +68,7 @@ From the repository root, run the line for your setup:
 `--fresh` starts as a brand-new board. When it is ready it prints a line like:
 
 ```
-omega_sim 0.1.0+abc1234 listening on ws://127.0.0.1:8765 (data: C:\...\omega_sim_data)
+omega_sim 0.2.0+sim listening on ws://127.0.0.1:8765 (data: C:\...\omega_sim_data)
 ```
 
 Leave that window open: the simulator runs until you press **Ctrl+C** there.
