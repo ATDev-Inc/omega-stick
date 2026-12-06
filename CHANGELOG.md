@@ -17,7 +17,7 @@ what each part of the number means and how a release is cut.
   refused, with a link to the development console), or if the stick runs a
   development build on the same protocol (a calm note that this console works
   with it). Release builds on a matching protocol show nothing.
-  ([#TBD](https://github.com/ATDev-Inc/omega-stick/pull/TBD))
+  ([#157](https://github.com/ATDev-Inc/omega-stick/pull/157))
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the
   page opens again with no internet, so you can still connect the stick and
