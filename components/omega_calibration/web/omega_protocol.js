@@ -1639,6 +1639,51 @@
     return acc;
   }
 
+  // The banner shown after connecting when the console and the stick's
+  // firmware may not match (issue #144). Returns null (show nothing) or
+  // { level: "warn" | "info", text, linkUrl, linkText }; linkUrl is null when
+  // there is nothing better to open. A newer console protocol on the stick is
+  // a warning, because settings the console does not know may be refused. A
+  // development build on the same protocol is fine with this console, so it
+  // is only a calm hint. The development console is the newest main build
+  // at NEXT_CONSOLE_URL; the stable one is at /console/.
+  const NEXT_CONSOLE_URL = PAGES_ORIGIN + PAGES_BASE + "next/";
+  function isNextConsole(locationHref) {
+    try {
+      const u = new URL(String(locationHref));
+      const base = PAGES_BASE + "next/";
+      return u.origin === PAGES_ORIGIN && (u.pathname === base || u.pathname === base + "index.html");
+    } catch (_) { return false; }
+  }
+  function consoleVersionNotice(o) {
+    const opts = o || {};
+    const dev = Number(opts.deviceProtocolVersion) || 0;
+    const mine = Number(opts.consoleProtocolVersion) || 0;
+    const fw = typeof opts.firmwareVersion === "string" ? opts.firmwareVersion.trim() : "";
+    const onNext = isNextConsole(opts.locationHref);
+    if (dev > mine) {
+      const text = "This stick's firmware is newer than this console (it speaks console protocol v" + dev +
+        ", this console speaks v" + mine + "), so some settings may not work or may be refused. " +
+        (onNext ? "Reload this page to get the newest console."
+                : "Open the console that matches it.");
+      return {
+        level: "warn", text,
+        linkUrl: onNext ? null : NEXT_CONSOLE_URL,
+        linkText: onNext ? null : "Open the development console",
+      };
+    }
+    if (fw.indexOf("+") >= 0 && !onNext) {
+      return {
+        level: "info",
+        text: "This stick runs a development build (" + fw + "). This console works with it. " +
+          "The development console has the newest changes.",
+        linkUrl: NEXT_CONSOLE_URL,
+        linkText: "Open the development console",
+      };
+    }
+    return null;
+  }
+
   const OmegaProtocol = {
     SIM_PATTERNS, SIM_FAULTS, SIM_NEXT_IMAGE,
     encodeSimMessage, parseSimMessage, validateSimScript, createHidAccumulator,
@@ -1667,6 +1712,7 @@
     MIN_NUDGE_TIME_MS, MAX_NUDGE_TIME_MS, nudgeTimeError,
     encodeSetPositionStream, buildSetPositionStream, parseCalibrationProgress, STAGE_NAME,
     NUDGE_SWITCH_UNSUPPORTED_NOTE, nudgeControls,
+    NEXT_CONSOLE_URL, consoleVersionNotice,
   };
   globalThis.OmegaProtocol = OmegaProtocol;
   if (typeof module !== "undefined" && module.exports) module.exports = OmegaProtocol;
