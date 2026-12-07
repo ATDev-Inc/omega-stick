@@ -50,9 +50,13 @@ node --test "tests/web/*.test.js"
 They check [omega_protocol.js](components/omega_calibration/web/omega_protocol.js)
 against the C++ side, including `tests/protocol/golden_frames.json`, which the
 host tests generate, and cover the console's firmware-update logic and the
-release feed written by [scripts/release_feed.mjs](scripts/release_feed.mjs)
+release feed written by [scripts/release_feed.mjs](scripts/release_feed.mjs),
+the site built by [scripts/assemble_site.mjs](scripts/assemble_site.mjs),
+and the live-site check in [scripts/verify_site.mjs](scripts/verify_site.mjs)
 (see [tests/web/README.md](tests/web/README.md)). After an intentional protocol change, regenerate it with
-`OMEGA_WRITE_GOLDEN=1 build-host/omega_host_tests` and review the diff.
+`OMEGA_WRITE_GOLDEN=1 build-host/omega_host_tests`, review the diff, then run
+`node scripts/fuzz_seeds.mjs` to refresh the fuzz seeds and commit both (the
+web tests fail while the seeds are out of sync).
 
 Desktop simulator (`omega_sim`, no board; same toolchain as the host tests).
 The host test build above already builds it and runs its unit tests and
@@ -90,24 +94,51 @@ Every pull request runs:
 | [host_tests.yml](.github/workflows/host_tests.yml) | `host-tests` | the host unit tests above, plus the simulator's unit tests and scenarios, on gcc (coverage), clang (ASan/UBSan) and MSVC, all with `-Werror` |
 | [web_tests.yml](.github/workflows/web_tests.yml) | `web-tests` | the console's protocol tests above |
 | [e2e_tests.yml](.github/workflows/e2e_tests.yml) | `sim-console-e2e` | builds `omega_sim` and drives the console against it in headless Chrome (`tests/e2e/`) |
-| [fuzz.yml](.github/workflows/fuzz.yml) | `frame-fuzz` | libFuzzer on the frame parser, see [tests/fuzz](tests/fuzz/README.md) |
+| [fuzz.yml](.github/workflows/fuzz.yml) | `frame-fuzz` | libFuzzer on the frame parser: 60 s on pull requests and pushes, nightly and manual runs of up to 60 min with a cached evolved corpus, and an issue when a nightly run or a manual run on `main` fails; see [tests/fuzz](tests/fuzz/README.md) |
 | [static_analysis.yml](.github/workflows/static_analysis.yml) | `static_analysis` | cppcheck, `--std=c++17`, global suppressions in [suppressions.txt](suppressions.txt) |
 | [security.yml](.github/workflows/security.yml) | `gitleaks`, `zizmor` | secret scan of the history and a lint of the workflows; also runs daily |
 | [size_delta.yml](.github/workflows/size_delta.yml) | `size_delta` | reporting only, not a required check |
 
 [package_main.yml](.github/workflows/package_main.yml) does not gate pull
-requests. It builds `main` and every published release; for a full (non-pre)
-release it also builds the merged full-flash image and deploys the GitHub Pages
-site and release feed (see [docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site)).
-Pages is already enabled for this repository, with the `github-pages`
+requests. It builds `main` for CI artifacts (the firmware, the merged
+full-flash image and the packaged programmers) and releases nothing. Releases
+are two workflows. [release_prepare.yml](.github/workflows/release_prepare.yml)
+("Prepare release", run by hand on `main`) builds with
+`-DPROJECT_VER=X.Y.Z`, checks the version embedded in the image, and creates a
+**draft** release with every file attached and notes carrying a test checklist,
+a table of sha256 digests and a sign-off marker
+([scripts/release_signoff.mjs](scripts/release_signoff.mjs)). A person flashes
+those files and tests them, then runs the "Publish release" workflow
+([release_publish.yml](.github/workflows/release_publish.yml)) with the draft's
+tag, which is the sign-off: it checks the draft still carries exactly the
+recorded files, then publishes it and deploys the GitHub Pages site (a release published by hand on
+the web page triggers the same check and deploy on `release: released`). Every
+deploy, including "Redeploy Pages site", goes through the `deploy-site`
+composite action ([.github/actions/deploy-site](.github/actions/deploy-site)),
+which checks the release's sign-off (v0.1.0 and v0.1.1 predate it and are
+allowed by name), checks out the verified commit and runs
+[scripts/assemble_site.mjs](scripts/assemble_site.mjs) (see
+[docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site)).
+It never builds or writes to the release. Do not make a release from the
+GitHub UI: without the marker it is refused. There are no release candidates.
+[pages_redeploy.yml](.github/workflows/pages_redeploy.yml) ("Redeploy Pages
+site") is run by hand to put an earlier full release back on Pages (see
+[Pulling a bad release](docs/firmware-updates.md#pulling-a-bad-release)). On
+pull requests that touch the deploy action or the two scripts it also runs
+`rehearse-existing`, which rebuilds the sites of the oldest and the newest full
+release without deploying; that job is not a required check. Every job that
+deploys holds the `pages` concurrency group (`queue: max`): deploys run one at
+a time in the order they entered it, and none cancels another. Pages is already enabled for this repository, with the `github-pages`
 environment allowing `main` and `v*` tags, so do not change those settings.
 
 Build, static analysis, and host tests should all pass. Prefer an inline
 `// cppcheck-suppress <id>` with a reason over adding to `suppressions.txt`.
 
-`static_analysis.yml` runs on `pull_request_target` with a write token, which
-is why it keeps `use_cmake: false` and no init script. Do not change that: it
-would run untrusted PR code with write access.
+`static_analysis.yml` runs on `pull_request` (GitHub blocks
+`pull_request_target` on public repositories by default since 2026-12). It
+keeps `use_cmake: false` and no init script, so the analysed code is never
+executed; do not change that. Pull requests from forks get their report in the
+job log instead of a PR comment.
 
 ## Layout
 
@@ -123,11 +154,14 @@ components/omega_calibration/ calibration maths, sensor fault monitor, persisted
                               the firmware health check, and the browser console (web/, protocol code in omega_protocol.js)
 components/omega_control/     pure, host-tested control-loop logic (nudge clicks, drift, sensor faults, output hold, the
                               recalibration gate) for both modes
-site/                         GitHub Pages landing page, first-flash page (ESP Web Tools) and console service worker, published by package_main.yml
-scripts/                      release_feed.mjs: builds latest.json, manifest.json and SHA256SUMS for the Pages site
+site/                         GitHub Pages landing page, first-flash page (ESP Web Tools) and console service worker, published by release_publish.yml
+scripts/                      release_feed.mjs: builds latest.json, manifest.json and SHA256SUMS for the Pages site;
+                              assemble_site.mjs: builds the Pages site for a release tag from its source tree and attached files;
+                              verify_site.mjs: after a deploy, checks the live Pages site against the built one;
+                              fuzz_seeds.mjs: regenerates the golden-derived fuzz seeds
 tests/host/                   desktop unit tests against the real espp code (stubs only for the OTA headers)
 tests/web/, tests/protocol/   Node tests for the console, and the golden frames shared with the host tests
-tests/fuzz/                   libFuzzer harness for the frame parser
+tests/fuzz/                   libFuzzer harness, seed corpus and corpus replay driver (replay_main.cpp, run by ctest) for the frame parser
 tests/e2e/                    manual end-to-end check of the console against omega_sim in headless Chrome (run by e2e_tests.yml)
 sim/                          omega_sim, the desktop simulator: src/, OTA stubs, scenarios/ (run by ctest), tests/
 cmake/omega_host.cmake        shared desktop build of espp and the local components, used by tests/host and sim
@@ -224,8 +258,10 @@ espp.
 - **Hardware verification.** There is no hardware test suite. A change to
   sensor reads, HID output, or the calibration sweep cannot be verified by an
   agent. Say so plainly in the PR and describe what a person should test
-  (slow movements, held positions, rapid direction changes, the sensor
-  unplugged mid-session).
+  (slow movements, held positions, rapid direction changes, and the sensor
+  cable disconnected while USB is unplugged, never while the board has power;
+  with it missing at power-up the stick does not start, so expect no input and
+  no console connection).
 - **Tests.** If you change the calibration store, the console protocol, the
   calibration file format, the control loop, or a driver's register handling,
   add or update a test in the same change. A protocol change updates the C++
@@ -261,8 +297,9 @@ espp.
 `version.txt` holds the firmware version as `MAJOR.MINOR.PATCH`. Bump it by
 hand in the PR that warrants it: MAJOR when saved calibration or settings, or
 the console protocol, become incompatible; MINOR for a new user-visible
-feature; PATCH for fixes only. Builds embed `X.Y.Z` only at a matching
-`vX.Y.Z` tag on a clean tree, otherwise `X.Y.Z+<sha>` (plus `.dirty`). See
+feature; PATCH for fixes only. Local builds embed `X.Y.Z` only at a matching
+`vX.Y.Z` tag on a clean tree, otherwise `X.Y.Z+<sha>` (plus `.dirty`); release
+builds pass `-DPROJECT_VER=X.Y.Z` before the tag exists. See
 [docs/firmware-updates.md](docs/firmware-updates.md#firmware-versioning).
 
 ## Code style

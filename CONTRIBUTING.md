@@ -181,9 +181,9 @@ over widening the global list.
 5. Open a pull request and fill in the template. Say which hardware and which
    host OS you tested on, or say explicitly that you could not test on hardware.
    That is fine, just tell us so a maintainer can.
-6. CI runs a build, static analysis, the host tests, the web tests, a fuzzing
-   pass and security scans on every PR. Build, static analysis and the tests
-   should pass.
+6. CI runs a build, static analysis, the host tests, the web tests, a short
+   fuzzing pass and security scans on every PR (fuzzing also runs longer
+   nightly). Build, static analysis and the tests should pass.
 
 Maintainers may ask for changes. Accessibility tradeoffs in particular tend to
 need discussion, because a change that helps one person's use case can make the
@@ -199,11 +199,12 @@ hand, in the pull request that warrants it:
 - **MINOR** for a new user-visible feature.
 - **PATCH** for fixes.
 
-Builds embed the number alone for a release (clean tree at the tag), and
-`<version>+<7-char sha>` otherwise, with `.dirty` added for uncommitted changes.
-A release tag is `vMAJOR.MINOR.PATCH` (for example `v0.1.0`), placed on the merge
-commit, and CI refuses to publish a release whose tag does not match
-`version.txt`. See [docs/firmware-updates.md](docs/firmware-updates.md).
+Release builds embed the number alone. Local builds embed it only at a clean
+tree on a matching tag, and `<version>+<7-char sha>` otherwise, with `.dirty`
+added for uncommitted changes. A release is cut by a maintainer with the
+"Prepare release" workflow after a PR bumps `version.txt` and adds a CHANGELOG
+section; the tag `vMAJOR.MINOR.PATCH` (for example `v0.1.0`) is created when
+the tested draft is published. See [docs/firmware-updates.md](docs/firmware-updates.md).
 
 The console and the firmware can be on different versions, so the protocol is
 append-only:
@@ -240,7 +241,8 @@ every pull request:
 - **Web console tests** in [tests/web](tests/web/README.md) under Node
   (`web_tests.yml`), including golden frames shared with the C++ side.
 - **Fuzzing** of the frame parser and calibration service in
-  [tests/fuzz](tests/fuzz/README.md), a short libFuzzer run (`fuzz.yml`).
+  [tests/fuzz](tests/fuzz/README.md), a short libFuzzer run on every PR and a
+  longer one nightly, which files any crash as an issue (`fuzz.yml`).
 - **Static analysis** with cppcheck (`static_analysis.yml`), a secret scan and a
   workflow lint (`security.yml`), and a binary size delta comment
   (`size_delta.yml`).
@@ -249,7 +251,11 @@ There is still no automated hardware test. Anything touching sensor reads, USB
 enumeration, or the calibration sweep's real-world behaviour needs manual
 verification on a board; describe what you did in the PR. When testing input
 behaviour, check more than the happy path: slow movements, held positions,
-rapid direction changes, and the sensor being unplugged mid-session.
+rapid direction changes, and the sensor cable disconnected while USB is
+unplugged (never plug or unplug it while the board has power). With the sensor
+missing at power-up the stick does not start at all: expect no cursor or
+gamepad input, and no console connection, until you unplug USB, reconnect the
+sensor and plug USB in again.
 
 ### Host unit tests
 
@@ -314,7 +320,9 @@ If you change the calibration store, the console protocol, the calibration
 file format, the control loop, or a driver's register handling, add or update a
 test alongside the change. Protocol changes must keep the C++ and JavaScript
 sides in step: regenerate `tests/protocol/golden_frames.json` (see
-tests/host/README.md) and the web tests will check the console against it.
+tests/host/README.md) and the web tests will check the console against it. Then
+run `node scripts/fuzz_seeds.mjs` to refresh the fuzz seeds and commit both; the
+web tests fail while the seeds are out of sync.
 
 **Known-bug tests.** A test registered with `XFAIL_TEST` documents behaviour
 that is currently wrong. It is expected to fail and does not turn the run red.
