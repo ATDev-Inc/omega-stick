@@ -833,10 +833,28 @@ TEST(live_progress_reports_the_effective_center_when_given_one) {
   CHECK_NEAR(p.noise_radius, 0.2f, 0.0);
   CHECK_EQ(p.covered_mask, 0u);
 
+  CHECK(!p.output_valid); // no mapped output given
+
   const Cal::Progress q = Cal::live_progress(false, 11.0f, -4.0f);
   CHECK(!q.raw_valid);
   CHECK(!q.center_valid);
   CHECK_NEAR(q.raw_x, 0.0f, 0.0); // a failed read reports no position
+}
+
+TEST(live_progress_reports_the_mapped_output_only_with_a_good_read) {
+  const Cal::CenterResult c = center_at(10.0f, -5.0f);
+  const Cal::MappedOutput out{0.5f, -0.75f};
+  const Cal::Progress p = Cal::live_progress(true, 11.0f, -4.0f, &c, &out);
+  CHECK(p.output_valid);
+  CHECK_NEAR(p.output_x, 0.5f, 0.0);
+  CHECK_NEAR(p.output_y, -0.75f, 0.0);
+  CHECK_NEAR(p.raw_x, 11.0f, 0.0); // the raw reading is still reported
+
+  // A failed read leaves the joystick's old output in place: not reported.
+  const Cal::Progress q = Cal::live_progress(false, 11.0f, -4.0f, &c, &out);
+  CHECK(!q.output_valid);
+  CHECK_NEAR(q.output_x, 0.0f, 0.0);
+  CHECK_NEAR(q.output_y, 0.0f, 0.0);
 }
 
 // ---- finalize_center_deadzone ----------------------------------------------
