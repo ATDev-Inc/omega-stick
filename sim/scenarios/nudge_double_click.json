@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "two quick nudges, the second begun before the stick is back at rest, give two clicks and the cursor does not move",
+  "steps": [
+    { "at_ms": 0, "pattern": "calibrate" },
+    { "at_ms": 500, "action": "recalibrate" },
+    { "at_ms": 40000, "expect": { "calibrated": true } },
+    { "at_ms": 40500, "action": "set_nudge_enabled", "value": true },
+    { "at_ms": 40900, "stick": [0, 0] },
+    { "at_ms": 40950, "expect": { "clicked": "none", "mouse_moved": "none" } },
+
+    { "at_ms": 41000, "stick": [0, 0] },
+    { "at_ms": 41040, "stick": [0, 0.95] },
+    { "at_ms": 41200, "stick": [0, 0.95] },
+    { "at_ms": 41240, "stick": [0, 0.2] },
+    { "at_ms": 41250, "expect": { "clicked": "left", "mouse_moved": "none" } },
+
+    { "at_ms": 41280, "stick": [0, 0.95] },
+    { "at_ms": 41460, "stick": [0, 0.95] },
+    { "at_ms": 41500, "stick": [0, 0] },
+    { "at_ms": 42000, "expect": { "clicked": "left", "mouse_moved": "none" } }
+  ]
+}
