@@ -2,10 +2,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <type_traits>
 
 #include "hid-rp-gamepad.hpp"
-// TODO: add config option for chosing L or R port joystick-- default to R or something
-//  untested code
+// No left or right stick setting (as in #114) is needed: the XAC port the stick is
+// plugged into decides which thumbstick it drives (checked on XAC hardware, see D3).
 
 namespace espp {
 
@@ -50,12 +51,25 @@ public:
 
   using Hat = typename Base::Hat;
 
+  /// The hat value sent when no D-pad direction is pressed. hid-rp uses 0x0f,
+  /// but the XAC then showed four buttons held on both ports and the right
+  /// port did not drive the right thumbstick (see D3). 0 is also outside the
+  /// descriptor's 1..8 logical range, so a host still reads it as the null state.
+  static constexpr std::uint8_t HAT_NULL = 0;
+
   constexpr XacInputReport() { reset(); }
 
   /**
    * @brief Reset the joystick to center and all controls to neutral.
    */
   constexpr void reset() {
+    // Zero the whole payload first. hid-rp keeps the consumer-record bit in an
+    // anonymous bitfield whose 7 padding bits are never initialized, so a report
+    // built on the stack (as send_xac() does every tick) would otherwise send
+    // whatever that stack slot last held in byte 9, changing report to report.
+    if (!std::is_constant_evaluated()) {
+      std::fill_n(this->data() + 1, Base::num_data_bytes, std::uint8_t{0});
+    }
     Base::reset();
 
     // The XAC only uses our physical left joystick.
@@ -66,6 +80,7 @@ public:
     // Keep both triggers released.
     Base::set_left_trigger(0.0f);
     Base::set_right_trigger(0.0f);
+    Base::set_hat_switch(HAT_NULL);
   }
 
   /**
@@ -84,12 +99,10 @@ public:
     // ever handing it an out-of-range float.
     x = std::clamp(x, -1.0f, 1.0f);
     y = std::clamp(y, -1.0f, 1.0f);
-    // Base::set_right_joystick(x, y);
-    // Base::set_left_joystick(x, y);
-    Base::set_joystick_axis(0, x); // d-pad or nothing
-    Base::set_joystick_axis(1, y); // right stick x, left dpad
-    Base::set_joystick_axis(2, x); // right stick y
-    Base::set_joystick_axis(3, y); // left x, right d-pad
+    // X/Y only (hid-rp's left joystick, axes 0 and 1); Z/RZ stay centered.
+    // The XAC port the stick is plugged into decides which XAC thumbstick it
+    // drives (see D3).
+    Base::set_left_joystick(x, y);
   }
   constexpr void set_joystick(std::uint8_t x, std::uint8_t y) {
     Base::set_joystick_axis(0, x);
@@ -100,12 +113,12 @@ public:
   /**
    * @brief Set only the X axis using raw 8-bit data.
    */
-  constexpr void set_x(std::uint8_t x) { Base::set_joystick_axis(2, x); }
+  constexpr void set_x(std::uint8_t x) { Base::set_joystick_axis(0, x); }
 
   /**
    * @brief Set only the Y axis using raw 8-bit data.
    */
-  constexpr void set_y(std::uint8_t y) { Base::set_joystick_axis(3, y); }
+  constexpr void set_y(std::uint8_t y) { Base::set_joystick_axis(1, y); }
 
   /**
    * @brief Set a button.
@@ -119,13 +132,17 @@ public:
   /**
    * @brief Set the hat switch.
    */
-  constexpr void set_hat(Hat hat) { Base::set_hat(hat); }
+  constexpr void set_hat(Hat hat) {
+    Base::set_hat(hat);
+    null_centered_hat();
+  }
 
   /**
    * @brief Set the hat switch using directional inputs.
    */
   constexpr void set_hat(bool up, bool down, bool left, bool right) {
     Base::set_hat(up, down, left, right);
+    null_centered_hat();
   }
 
   /**
@@ -150,6 +167,14 @@ public:
                       collection::application(
                           Base::get_descriptor() // report ID + axes/hat/buttons go inside here
                           ));
+  }
+
+private:
+  // Base::set_hat() writes Hat::CENTERED (0x0f) for no direction; send HAT_NULL.
+  constexpr void null_centered_hat() {
+    if (this->hat_switch == static_cast<std::uint8_t>(Hat::CENTERED)) {
+      Base::set_hat_switch(HAT_NULL);
+    }
   }
 };
 

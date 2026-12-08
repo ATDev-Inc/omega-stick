@@ -16,9 +16,8 @@ Last reviewed: 2026-10-26.
 ## Where things stand
 
 The firmware has a working mouse mode, an XAC gamepad mode verified with one
-joystick on a real Xbox Adaptive Controller (on the firmware in #114, not merged
-yet; two at once not yet), calibration persisted to flash, a
-browser console, firmware updates over USB with rollback (on in the first
+joystick on a real Xbox Adaptive Controller (two at once not yet), calibration
+persisted to flash, a browser console, firmware updates over USB with rollback (on in the first
 release, D25 as amended), and a simulator for
 working without a board. All of it is covered by host, web and fuzz tests in
 CI, and only the update flow has run on hardware (2026-10-25). v0.1.0 was the
@@ -50,9 +49,9 @@ that will not connect.
 A stick that can be handed to someone else for a session without a developer
 beside it.
 
-- Verify XAC mode on a real Xbox Adaptive Controller and pin down the
-  port-to-axis mapping, which today writes X/Y to all four axes. Closes
-  issue #2.
+- Verify XAC mode on a real Xbox Adaptive Controller with two sticks at once.
+  One stick is verified: the firmware writes X/Y only, and the XAC port decides
+  the thumbstick (2026-12-07).
 - Done: the TMAG5273 driver defects (DEF-1 to DEF-3 in
   [requirements.md](docs/requirements.md#11-known-defects-to-fix-first)) and
   the three known-bug tests are fixed; what remains is confirming them on the
@@ -78,7 +77,6 @@ chosen so the stick works untouched.
 - Migration code for the saved-file schema when the first bump happens; the
   `schema=1` key is already written (PER-3).
 - On-device calibration gesture, for users who cannot reach the console (CAL-2).
-- XAC port selection (left or right stick) instead of the current fixed mapping.
 
 ### M3: USB identity and composite output, v0.3.0
 
