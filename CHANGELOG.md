@@ -9,15 +9,6 @@ what each part of the number means and how a release is cut.
 
 ## [Unreleased]
 
-### Changed
-
-- **In XAC mode the stick sends only its X/Y axes.** Before, it also copied
-  its movement onto the Z/RZ axes. The XAC port you plug it into decides
-  whether it is the left or right thumbstick; this was checked on a real XAC
-  in both ports. If your XAC setup relied on the copy, the stick may stop
-  moving after this update.
-  ([#133](https://github.com/ATDev-Inc/omega-stick/pull/133))
-
 ### Added
 
 - **The hosted console works offline after the first visit.** Once you have
@@ -55,6 +46,12 @@ what each part of the number means and how a release is cut.
 
 ### Changed
 
+- **In XAC mode the stick sends only its X/Y axes.** Before, it also copied
+  its movement onto the Z/RZ axes. The XAC port you plug it into decides
+  whether it is the left or right thumbstick; this was checked on a real XAC
+  in both ports. If your XAC setup relied on the copy, the stick may stop
+  moving after this update.
+  ([#133](https://github.com/ATDev-Inc/omega-stick/pull/133))
 - **The joystick cap now screws on.** The cap could shift and fall off the
   joystick while in use. The joystick and topper models now have a screw
   thread; print both new parts together to get it. The holders and sockets
@@ -69,11 +66,12 @@ what each part of the number means and how a release is cut.
   and the stick did not work as the right thumbstick from the right port. The
   stick now sends a "no D-pad direction" value the XAC understands, so no
   buttons are held, and the left and right ports drive the left and right
-  thumbsticks.
+  thumbsticks. ([#133](https://github.com/ATDev-Inc/omega-stick/pull/133))
 - **The XAC report no longer carries stray bits.** In XAC mode, one byte of
   every report (the 7 padding bits after the record button) held leftover
   memory and could change from report to report, which may have shown up as
   phantom button presses on the XAC. That byte is now always zero.
+  ([#133](https://github.com/ATDev-Inc/omega-stick/pull/133))
 - **Chrome's "go to page" prompt now opens this project's console.** When the
   stick was plugged in, Chrome offered espp's generic board console, whose
   calibration link went to a page that does not exist on espp's site. The
