@@ -90,10 +90,29 @@ Caveat: `get_descriptor()` returns a fragment the caller must wrap in
 reaches 0 and 254, since hid-rp maps [-1, 1] to center 127 +/- 127), a hat, and
 triggers held at 0. It is carried in a gamepad-only descriptor, not alongside a
 mouse (see D2). `set_joystick` writes the stick to X/Y only and keeps Z/RZ
-centered, on the expectation that the XAC port the stick is plugged into decides
-which XAC thumbstick it drives (2026-11-27, replacing a copy onto all four axes).
-That expectation is not yet confirmed on XAC hardware. The gap is
-tracked in [status.md](status.md#gaps-against-requirements-and-decisions).
+centered (2026-11-27, replacing a copy onto all four axes), and the XAC port the
+stick is plugged into decides which XAC thumbstick it drives.
+
+**Hat null value (2026-12-07):** with no D-pad direction pressed, the report
+sends hat value 0, not the 0x0f that hid-rp writes for `Hat::CENTERED`. Both are
+outside the descriptor's 1 to 8 logical range, so a host reads either as the null
+state, but the XAC did not: with 0x0f, a browser gamepad tester reading the XAC
+showed four buttons (B0, B1, B4 and B10) held on both ports, and the stick did
+not drive the right thumbstick from the right port. `XacInputReport` also zeroes
+its whole payload on reset, because hid-rp leaves the 7 padding bits after the
+consumer record bit uninitialized.
+
+**Checked on XAC hardware (2026-12-07):** after both changes, no buttons were
+held, the stick in the right USB-A port drove the right thumbstick and the stick
+in the left port drove the left thumbstick, both from X/Y alone, which confirms
+that the port picks the thumbstick. In the left port the stick also moved the
+selection between on-screen buttons, the XAC's default menu navigation for the
+left thumbstick.
+
+The XAC's default table maps HID buttons 1 to 12 to different XAC inputs on
+each port (firmware 5.21 or newer; older firmware reads buttons 1 to 8 only),
+and the hat to the D-pad on both ports. The firmware sends no buttons in XAC
+mode, so the table does not affect it today.
 
 ## D4: Console support routes through the XAC USB-A port, not direct
 
