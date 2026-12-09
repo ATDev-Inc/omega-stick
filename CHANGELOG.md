@@ -11,6 +11,13 @@ what each part of the number means and how a release is cut.
 
 ### Added
 
+- **The console tells you when it does not match your stick's firmware.**
+  After connecting, a banner appears if the stick speaks a newer console
+  protocol than the page (a warning: some settings may not work or may be
+  refused, with a link to the development console), or if the stick runs a
+  development build on the same protocol (a calm note that this console works
+  with it). Release builds on a matching protocol show nothing.
+  ([#157](https://github.com/ATDev-Inc/omega-stick/pull/157))
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the
   page opens again with no internet, so you can still connect the stick and
