@@ -11,6 +11,12 @@
     #unsupported { display: none; }
     .no-serial #unsupported { display: block; }
     .no-serial #install-panel { display: none; }
+    #previous-offer { display: none; }
+    #previous-offer.shown { display: block; }
+    #previous-offer a {
+      display: block; padding: 14px 16px; border: 1px solid var(--panel-border);
+      border-radius: 8px; font-weight: 600;
+    }
   </style>
 </head>
 <body>
@@ -75,6 +81,10 @@
         <h2 id="h-install">Step 2: install</h2>
         <p>Firmware to install: <span id="version" class="chip">checking the latest version...</span>
           <span id="notes"></span></p>
+        <p id="previous-offer">Latest version not working on your stick? Install the previous
+          version instead:
+          <a id="previous-link" href="#">previous version</a>
+          That page installs it and links the console for that version.</p>
         <esp-web-install-button manifest="firmware/manifest.json">
           <button slot="activate" class="btn" type="button">Connect and install</button>
           <span slot="unsupported">This browser does not support Web Serial. Use Chrome or Edge on a desktop.</span>
@@ -145,6 +155,23 @@
       .catch(function () {
         document.getElementById("version").textContent = "version unknown (could not read latest.json)";
       });
+
+    // The previous full release has its own copy of this page under
+    // previous/<tag>/, which installs its own image and links its own console.
+    // previous/latest.json says which one; it is read on its own, so this
+    // offer does not wait for the latest feed, and the latest feed does not
+    // wait for it.
+    fetch("previous/latest.json", { cache: "no-cache" })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (p) {
+        if (!p || typeof p.version !== "string" || !p.version) return;
+        if (typeof p.tag !== "string" || !/^v\d+\.\d+\.\d+$/.test(p.tag)) return;
+        var link = document.getElementById("previous-link");
+        link.href = "previous/" + p.tag + "/flash.html";
+        link.textContent = "Install version " + p.version + " (previous)";
+        document.getElementById("previous-offer").classList.add("shown");
+      })
+      .catch(function () {});
   </script>
   <script type="module"
           src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js"

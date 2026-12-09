@@ -22,6 +22,7 @@
 //               against the record, so the check does not rely on GitHub's
 //               digests alone)
 //   newer-release --tag v0.2.0 --tags tags.txt   (prints a newer full release, or nothing)
+//   previous-release --tag v0.2.0 --tags tags.txt  (prints the newest full release below it, or nothing)
 //   same-snapshot --before a.json --after b.json   (the draft read twice: exits 1
 //               unless the files, target commit, draft and pre-release state are
 //               unchanged)
@@ -373,6 +374,20 @@ export function newerRelease({ tag, tags }) {
   return newest;
 }
 
+// The newest full release tag in `tags` (one per line) that is older than
+// `tag`, or "" when there is none. Other tags are ignored. The first-flash
+// page offers it as the version to fall back to.
+export function previousRelease({ tag, tags }) {
+  if (!RELEASE_TAG_RE.test(tag || "")) throw new Error(`tag must be vMAJOR.MINOR.PATCH, got '${tag}'`);
+  let best = "";
+  for (const t of tags.split(/\r?\n/).map((x) => x.trim())) {
+    if (!RELEASE_TAG_RE.test(t)) continue;
+    if (compareVersions(t.slice(1), tag.slice(1)) >= 0) continue;
+    if (!best || compareVersions(t.slice(1), best.slice(1)) > 0) best = t;
+  }
+  return best;
+}
+
 // Throws unless `after` (the draft read again just before publishing) is the
 // draft that was downloaded and checked (`before`): same release, still a draft
 // and not a pre-release, same target commit and notes, same files (id, name, size, and digest where
@@ -423,11 +438,12 @@ export function parseArgs(argv) {
     notes: ["version", "changelog", "commit", "repo", "assets", "out"],
     check: ["stage", "release", "tag"],
     "newer-release": ["tag", "tags"],
+    "previous-release": ["tag", "tags"],
     "fill-release-id": ["release", "id", "out"],
     "same-snapshot": ["before", "after"],
   }[command];
   if (!required) {
-    throw new Error(`unknown subcommand '${command}' (preflight, app-version, notes, check, newer-release, same-snapshot, fill-release-id)`);
+    throw new Error(`unknown subcommand '${command}' (preflight, app-version, notes, check, newer-release, previous-release, same-snapshot, fill-release-id)`);
   }
   for (const req of required) {
     if (!args[req]) throw new Error(`missing --${req}`);
@@ -487,6 +503,8 @@ export function run({ command, args }) {
     }
     case "newer-release":
       return newerRelease({ tag: args.tag, tags: readFileSync(args.tags, "utf8") });
+    case "previous-release":
+      return previousRelease({ tag: args.tag, tags: readFileSync(args.tags, "utf8") });
     case "fill-release-id": {
       const body = fillReleaseId(JSON.parse(readFileSync(args.release, "utf8")).body, args.id);
       writeFileSync(args.out, body);
