@@ -110,9 +110,10 @@ a table of sha256 digests and a sign-off marker
 ([scripts/release_signoff.mjs](scripts/release_signoff.mjs)). A person flashes
 those files and tests them, then runs the "Publish release" workflow
 ([release_publish.yml](.github/workflows/release_publish.yml)) with the draft's
-tag, which is the sign-off: it checks the draft still carries exactly the
-recorded files, then publishes it and deploys the GitHub Pages site (a release published by hand on
-the web page triggers the same check and deploy on `release: released`). Every
+numeric release id, which is the sign-off: it checks the draft still carries
+exactly the recorded files, then publishes it and deploys the GitHub Pages
+site (a release published by hand on the web page triggers the same check and
+deploy on `release: released`). Every
 deploy, including "Redeploy Pages site", goes through the `deploy-site`
 composite action ([.github/actions/deploy-site](.github/actions/deploy-site)),
 which checks the release's sign-off (v0.1.0 and v0.1.1 predate it and are
@@ -124,8 +125,8 @@ GitHub UI: without the marker it is refused. There are no release candidates.
 [pages_redeploy.yml](.github/workflows/pages_redeploy.yml) ("Redeploy Pages
 site") is run by hand to put an earlier full release back on Pages (see
 [Pulling a bad release](docs/firmware-updates.md#pulling-a-bad-release)). On
-pull requests that touch the deploy action or the two scripts it also runs
-`rehearse-existing`, which rebuilds the sites of the oldest and the newest full
+pull requests that touch the deploy action or the site and release scripts it
+also runs `rehearse-existing`, which rebuilds the sites of the oldest and the newest full
 release without deploying; that job is not a required check. Every job that
 deploys holds the `pages` concurrency group (`queue: max`): deploys run one at
 a time in the order they entered it, and none cancels another. Pages is already enabled for this repository, with the `github-pages`
