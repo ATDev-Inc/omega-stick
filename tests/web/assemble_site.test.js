@@ -125,6 +125,83 @@ test("assembles the current layout, byte for byte", async () => {
   });
 });
 
+const NEXT_SHA = "0123456789abcdef0123456789abcdef01234567";
+
+// A second tree standing in for the default branch: its console differs from
+// the release's, so a copy from the wrong tree is caught.
+function addNext(fx, { withConsole = true } = {}) {
+  const next = path.join(fx.root, "next_tree");
+  const rel = "components/omega_calibration/web/calibration_console.html";
+  if (withConsole) {
+    fs.mkdirSync(path.dirname(path.join(next, ...rel.split("/"))), { recursive: true });
+    fs.writeFileSync(path.join(next, ...rel.split("/")), "<html>newer console\r\n</html>");
+  } else {
+    fs.mkdirSync(next);
+  }
+  fx.args["next-tree"] = next;
+  fx.args["next-commit"] = NEXT_SHA;
+  return next;
+}
+
+test("--next-tree puts the other tree's console at next/index.html, byte for byte", async () => {
+  const m = await import(asmUrl);
+  await withFixture({}, (fx) => {
+    const next = addNext(fx);
+    const res = m.run(fx.args);
+    const out = fx.args.out;
+    assert.deepEqual(res.next, { commit: NEXT_SHA });
+    assert.deepEqual(
+      fs.readFileSync(path.join(out, "next", "index.html")),
+      fs.readFileSync(path.join(next, "components/omega_calibration/web/calibration_console.html"))
+    );
+    assert.match(fs.readFileSync(path.join(out, "console", "index.html"), "utf8"), /<html>console/);
+    assert.equal(fs.existsSync(path.join(out, "next", "sw.js")), false);
+    assert.equal(res.written.length, 12);
+    assert.ok(res.written.some((w) => w.path === "next/index.html"));
+  });
+});
+
+test("without --next-tree there is no next/", async () => {
+  const m = await import(asmUrl);
+  await withFixture({}, (fx) => {
+    const res = m.run(fx.args);
+    assert.equal(res.next, null);
+    assert.equal(fs.existsSync(path.join(fx.args.out, "next")), false);
+  });
+});
+
+test("--next-tree without --next-commit is refused", async () => {
+  await withFixture({}, async (fx) => {
+    addNext(fx);
+    delete fx.args["next-commit"];
+    await refuses(fx, /--next-commit must be 40/);
+  });
+});
+
+test("--next-commit without --next-tree is refused", async () => {
+  await withFixture({}, async (fx) => {
+    fx.args["next-commit"] = NEXT_SHA;
+    await refuses(fx, /--next-commit needs --next-tree/);
+  });
+});
+
+test("a --next-commit that is not 40 lowercase hex is refused", async () => {
+  await withFixture({}, async (fx) => {
+    for (const bad of ["abc123", NEXT_SHA.toUpperCase(), NEXT_SHA + "0", "main"]) {
+      addNext(fx);
+      fx.args["next-commit"] = bad;
+      await refuses(fx, /--next-commit must be 40/);
+    }
+  });
+});
+
+test("a next tree without the console is refused and nothing is written", async () => {
+  await withFixture({}, async (fx) => {
+    addNext(fx, { withConsole: false });
+    await refuses(fx, /next tree is missing components\/omega_calibration\/web\/calibration_console\.html/);
+  });
+});
+
 test("an old tree without the service worker succeeds without console/sw.js", async () => {
   const m = await import(asmUrl);
   await withFixture({ withSw: false }, (fx) => {
