@@ -82,7 +82,7 @@ Cal::ReadFunction replay(std::vector<Point> points) {
 /// Center phase: uniform noise of +-amplitude around (cx, cy). Both
 /// center_calibration phases (center, then noise) read from this.
 struct NoisyCenter {
-  float cx, cy, amplitude;
+  float cx{}, cy{}, amplitude{};
   Lcg rng{12345u};
   void operator()(float *x, float *y) {
     *x = cx + amplitude * rng.next();
@@ -541,7 +541,7 @@ Cal::CenterResult center_with_noise(float cx, float cy, float noise_radius) {
 
 /// A finish poll that answers true from its `n`th call on, counting calls.
 struct FinishAfter {
-  int n;
+  int n{};
   int calls{0};
   bool operator()() { return ++calls >= n; }
 };

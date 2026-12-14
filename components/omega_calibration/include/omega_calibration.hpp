@@ -1271,15 +1271,15 @@ public:
       return (limit > 0 && streak >= limit) ? limit : streak + 1;
     }
 
-    void trip(Fault fault) {
-      if (fault_ == fault) {
+    void trip(Fault new_fault) {
+      if (fault_ == new_fault) {
         return;
       }
-      fault_ = fault;
+      fault_ = new_fault;
       fault_count_++;
       good_streak_ = 0;
       if (first_fault_ == Fault::NONE) {
-        first_fault_ = fault;
+        first_fault_ = new_fault;
       }
     }
 

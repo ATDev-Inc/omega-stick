@@ -50,7 +50,7 @@ public:
   explicit Ota(const Config &config)
       : config_(config) {}
 
-  bool begin(size_t image_size, std::error_code &ec) {
+  bool begin(size_t size, std::error_code &ec) {
     if (active_) {
       ec = std::make_error_code(std::errc::device_or_resource_busy);
       return false;
@@ -63,7 +63,7 @@ public:
     }
     sim::flash().begin_upload();
     active_ = true;
-    image_size_ = image_size;
+    image_size_ = size;
     image_.clear();
     desc_seen_ = false;
     return true;
