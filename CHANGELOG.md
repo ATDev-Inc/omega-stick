@@ -62,6 +62,18 @@ what each part of the number means and how a release is cut.
 
 ### Fixed
 
+- **A held nudge keeps the button down without a hard push.** The button was
+  released as soon as the stick was below 80% of its range, so a push that
+  peaked lower gave one short click and could not drag. The default nudge exit
+  threshold is now 0.4 instead of 0.8, below the push needed to start a nudge.
+  The button also stays down a little longer if you bring the stick back
+  slowly; raise the threshold in the console if that gets in the way. A stick
+  with saved settings keeps its saved value: set it to 0.4 in the console and
+  save.
+- **The cursor no longer jumps after a quick move with nudge clicks on.** The
+  movement held back while a push might still become a nudge was sent in one
+  report, up to 127 counts. It is now spread over several reports, so the
+  cursor catches up smoothly. The short delay before it starts is unchanged.
 - **Chrome's "go to page" prompt now opens this project's console.** When the
   stick was plugged in, Chrome offered espp's generic board console, whose
   calibration link went to a page that does not exist on espp's site. The
