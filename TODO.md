@@ -148,7 +148,7 @@ live after every deploy. See
 - [x] Draft releases with a hardware sign-off before publishing (#143,
       PR #149).
 - [ ] First real run of "Prepare release" and "Publish release": v0.2.0, held
-      until the XAC work (#114, #133) lands. Closes #137.
+      until the XAC work (#133) lands. Closes #137.
 - [ ] Previous release on the first-flash page (#145, PR #155). Held for the
       acceptance test: install the previous version from its page, calibrate
       with the console it links, move the cursor.

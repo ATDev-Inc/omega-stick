@@ -27,7 +27,7 @@ first tagged release (2026-10-25), and v0.1.1 followed with a console fix
 stick and only then published, and the Pages site is built from the release and
 checked live after each deploy
 ([docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site)).
-v0.2.0 is held until the XAC work (#114) lands. See
+v0.2.0 is held until the XAC work (#133) lands. See
 [README.md](README.md#project-status) for the short version.
 
 ## Milestones

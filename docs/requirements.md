@@ -17,7 +17,7 @@ Evidence behind these requirements is in [docs/research/](research/).
   task, which is not pinned to a core.
 - **SEN-2 [M]** Use the **HIGH range, ±266 mT on the A2 part** this project uses,
   with **CONV_AVG = 32x** for the lowest noise. At 32x the sensor finishes about
-  400 three-axis conversions per second (≈2.5 ms each), so there is a new one
+  400 three-axis conversions per second (≈2.4 ms each), so there is a new one
   for every read at the SEN-1 rates.
 - **SEN-3 [S]** Add an XY-only 4-byte burst read. The driver currently bursts 7
   bytes from `X_MSB_RESULT`: X, Y and Z, then `CONV_STATUS`. XY-only is ≈158 µs
@@ -180,9 +180,11 @@ Firmware updates (`UPD-`) sit here because they are what PER-1 has to survive.
 ## 8. Non-functional
 
 - **NFR-1 [M]** End-to-end latency, stick motion to HID report on the wire,
-  **≤5 ms** at the 95th percentile. The computed budget is ~2 to 3 ms at a 1 ms
-  bInterval; the sensor and I2C path together are under 0.5 ms and are never the
-  bottleneck.
+  **≤5 ms** at the 95th percentile. The target comes from a computed budget of ~2
+  to 3 ms, which assumed a 1 ms bInterval, 1 kHz sampling and 4x averaging. By
+  calculation (not yet measured) the firmware does not meet it today: at the
+  SEN-1 and SEN-2 settings a conversion takes ≈2.4 ms, the loop sleeps 5 or
+  10 ms per pass, and the HID poll interval is 10 ms (OUT-5).
 - **NFR-2 [M]** Sustained operation for **≥8 hours** with no drift requiring
   manual recalibration.
 - **NFR-3 [M]** No dynamic allocation in the sample or report path.
