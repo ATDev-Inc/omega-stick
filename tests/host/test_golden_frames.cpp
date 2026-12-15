@@ -101,16 +101,16 @@ struct Obj {
 
 struct RequestSpec {
   std::string name;
-  uint8_t module;
-  uint8_t type;
+  uint8_t module{};
+  uint8_t type{};
   std::vector<uint8_t> payload;
   std::string args; // JSON object: the arguments the JS encoder takes
 };
 
 struct Captured {
   std::string name;
-  uint8_t type;
-  uint8_t module;
+  uint8_t type{};
+  uint8_t module{};
   std::vector<uint8_t> frame;
   std::string fields;
 };
