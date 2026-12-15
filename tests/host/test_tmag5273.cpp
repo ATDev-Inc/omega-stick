@@ -217,7 +217,6 @@ TEST(tmag_is_connected_rejects_all_zero_and_all_one_ids) {
   CHECK(dev.is_connected(ec));
   bus.regs[Tmag::DEVICE_ID] = 0x00;
   CHECK(!dev.is_connected(ec));
-  // cppcheck-suppress unreadVariable ; read back through the fake bus callbacks
   bus.regs[Tmag::DEVICE_ID] = 0xFF;
   CHECK(!dev.is_connected(ec));
 }
@@ -340,7 +339,6 @@ TEST(tmag_angle_conversion_getter_reads_back_what_the_setter_wrote) {
   CHECK(dev.set_angle_conversion(Tmag::AngleConversion::ANGLE_YZ, ec));
   CHECK(dev.angle_conversion(ec) == Tmag::AngleConversion::ANGLE_YZ);
   // Bits 7:6 are not part of the field.
-  // cppcheck-suppress unreadVariable ; read back through the fake bus callbacks
   bus.regs[Tmag::SENSOR_CONFIG_2] = 0xC0;
   CHECK(dev.angle_conversion(ec) == Tmag::AngleConversion::OFF);
 }
@@ -498,8 +496,8 @@ TEST(tmag_range_helpers_agree_with_the_raw_conversion_full_scale) {
 TEST(tmag_a1_variant_uses_the_a1_full_scale_values) {
   FakeBus bus;
   struct Case {
-    Tmag::MagneticRange range;
-    double full_scale;
+    Tmag::MagneticRange range{};
+    double full_scale{};
   };
   for (const Case c :
        {Case{Tmag::MagneticRange::LOW, 40.0}, Case{Tmag::MagneticRange::HIGH, 80.0}}) {
@@ -542,10 +540,10 @@ TEST(tmag_variant_defaults_to_auto_and_does_not_change_raw_counts) {
 
 TEST(tmag_auto_variant_is_detected_from_the_device_id_version_field) {
   struct Case {
-    std::uint8_t id;
-    Tmag::Variant variant;
-    double low;
-    double high;
+    std::uint8_t id{};
+    Tmag::Variant variant{};
+    double low{};
+    double high{};
   };
   // Bits 1:0 are the version; the upper bits do not matter.
   for (const Case c :
@@ -591,7 +589,6 @@ TEST(tmag_explicit_variant_overrides_the_device_id) {
   CHECK(dev.variant() == Tmag::Variant::A1);
   CHECK_NEAR(dev.range_xy_mT(), 80.0f, 0.0);
 
-  // cppcheck-suppress unreadVariable ; read back through the fake bus callbacks
   bus.regs[Tmag::DEVICE_ID] = 0x01; // an x1 part, forced to A2
   cfg.variant = Tmag::Variant::A2;
   Tmag forced(cfg);
@@ -636,7 +633,6 @@ TEST(tmag_conversion_ready_tests_only_the_result_ready_bit) {
   CHECK(dev.conversion_ready(ec));
   bus.regs[Tmag::CONV_STATUS] = Tmag::STATUS_DIAG_FAIL | Tmag::STATUS_POR;
   CHECK(!dev.conversion_ready(ec));
-  // cppcheck-suppress unreadVariable ; read back through the fake bus callbacks
   bus.regs[Tmag::CONV_STATUS] = 0xFF;
   CHECK(dev.conversion_ready(ec));
 }
@@ -652,7 +648,6 @@ TEST(tmag_direct_register_access_round_trips) {
   std::uint8_t buf[3]{};
   bus.regs[Tmag::Y_THR_CONFIG] = 1;
   bus.regs[Tmag::Z_THR_CONFIG] = 2;
-  // cppcheck-suppress unreadVariable ; read back through the fake bus callbacks
   bus.regs[Tmag::T_CONFIG] = 3;
   CHECK(dev.read_registers(Tmag::Y_THR_CONFIG, buf, sizeof(buf), ec));
   CHECK_EQ(int(buf[0]), 1);
