@@ -99,6 +99,9 @@ closed.
 
 - **Keep MIT** for firmware. Obligations are minimal and fully compatible with
   selling hardware.
+- **The printed parts are licensed separately**, under CERN-OHL-P-2.0: the STL
+  files and Fusion 360 source in `models/` (see
+  [models/LICENSE](../models/LICENSE)).
 - **Audit and preserve upstream third-party NOTICE files** before shipping
   binaries. ESP-IDF components are largely Apache-2.0.
 - **Pursue OSHWA certification.** Free, self-certifying, annually renewed. The
