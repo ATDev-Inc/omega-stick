@@ -362,7 +362,7 @@ TEST(control_withheld_movement_is_spread_over_reports_instead_of_one_jump) {
     expected_sum += expected_delta(x);
     withheld_polls += (p.last.mouse.dx == 0 && expected_delta(x) != 0) ? 1 : 0;
     CHECK(p.last.mouse.dx <= expected_delta(x) + std::max(full_push, owed / 8 + 1));
-    CHECK(p.last.mouse.dx <= 3 * full_push); // one report used to take all of it, up to 127
+    CHECK(p.last.mouse.dx <= 2 * full_push); // one report used to take all of it, up to 127
   }
   CHECK(withheld_polls > 0); // otherwise this checks nothing
   CHECK_EQ(p.button_polls, 0);
@@ -404,8 +404,9 @@ TEST(control_withheld_movement_does_not_coast_for_long_after_a_long_nudge_time) 
 TEST(control_a_nudge_does_not_discard_movement_owed_from_before_it) {
   // 300 ms at 0.45 is rejected as a nudge at t=300 and is owed 180 counts, and
   // the first report takes a share of them. A real nudge starts on the very next
-  // polls. It drops its own withheld movement, not the counts still owed: they
-  // wait through the nudge and go out when the cursor is given back.
+  // polls. It drops its own withheld movement, not the counts still owed: the
+  // poll before the button goes down sends as much as one report holds, and the
+  // rest waits through the nudge and goes out when the cursor is given back.
   Poller p;
   p.settings.nudge_hold_time = milliseconds(300);
   p.hold(0.45f, 0.0f, 30);
@@ -415,11 +416,14 @@ TEST(control_a_nudge_does_not_discard_movement_owed_from_before_it) {
   CHECK(sent < owed_total);
   CHECK_EQ(p.s.owed_dx, owed_total - sent);
   p.poll(1.0f, 0.0f);
+  CHECK_EQ(p.last.mouse.buttons, 0);
+  CHECK_EQ(p.last.mouse.dx, 127);
   p.poll(1.0f, 0.0f);
   CHECK(p.s.nudge == NudgeDirection::RIGHT);
   CHECK_EQ(p.s.pending_dx, 0);
-  CHECK_EQ(p.s.owed_dx, owed_total - sent); // untouched by the nudge
-  CHECK_EQ(p.sum_dx, sent);                 // and not sent while the button is down
+  CHECK_EQ(p.last.mouse.dx, 0); // nothing is sent while the button is down
+  CHECK_EQ(p.s.owed_dx, owed_total - sent - 127);
+  CHECK(p.s.owed_dx > 0); // otherwise the rest of this checks nothing
   while (p.ms < 1000) {
     p.poll(0.0f, 0.0f);
   }
@@ -427,6 +431,44 @@ TEST(control_a_nudge_does_not_discard_movement_owed_from_before_it) {
   CHECK_EQ(p.sum_dx, owed_total);
   CHECK_EQ(p.s.owed_dx, 0);
   CHECK_EQ(p.sum_dy, 0);
+}
+
+TEST(control_owed_movement_is_sent_before_a_click_not_stranded_by_it) {
+  // A quick move is rejected as a nudge, and a real nudge follows while its
+  // movement is still being sent. The stick then comes back to 0.1, not quite
+  // to rest, so the cursor stays still for as long as it sits there. The move
+  // must be complete before the button goes down, not left to come out whenever
+  // the stick is next used.
+  Poller p;
+  p.hold(0.45f, 0.0f, 10);
+  CHECK(p.s.phase == oc::NudgePhase::IDLE);
+  CHECK(p.s.owed_dx > 0);
+  p.poll(1.0f, 0.0f);
+  p.poll(1.0f, 0.0f);
+  CHECK(p.s.nudge == NudgeDirection::RIGHT);
+  CHECK_EQ(p.s.owed_dx, 0);
+  CHECK_EQ(p.sum_dx, 10 * expected_delta(0.45f));
+  p.hold(0.1f, 0.0f, 100);
+  CHECK(p.s.phase == oc::NudgePhase::SETTLING);
+  CHECK_EQ(p.sum_dx, 10 * expected_delta(0.45f));
+}
+
+TEST(control_reversing_while_movement_is_owed_loses_nothing) {
+  // A quick move right is still being sent when the stick goes slowly left.
+  Poller p;
+  p.hold(0.45f, 0.0f, 10);
+  CHECK(p.s.owed_dx > 0);
+  int expected_sum = 10 * expected_delta(0.45f);
+  p.poll(0.0f, 0.0f);
+  for (int k = 1; k <= 20; ++k) {
+    const float x = -0.02f * static_cast<float>(k);
+    p.poll(x, 0.0f);
+    expected_sum += expected_delta(x);
+  }
+  p.hold(0.0f, 0.0f, 5);
+  CHECK_EQ(p.button_polls, 0);
+  CHECK_EQ(p.s.owed_dx, 0);
+  CHECK_EQ(p.sum_dx, expected_sum);
 }
 
 // ---- cursor stays still around a nudge --------------------------------------
