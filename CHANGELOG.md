@@ -70,10 +70,12 @@ what each part of the number means and how a release is cut.
   slowly; raise the threshold in the console if that gets in the way. A stick
   with saved settings keeps its saved value: set it to 0.4 in the console and
   save.
+  ([#163](https://github.com/ATDev-Inc/omega-stick/pull/163))
 - **The cursor no longer jumps after a quick move with nudge clicks on.** The
   movement held back while a push might still become a nudge was sent in one
   report, up to 127 counts. It is now spread over several reports, so the
   cursor catches up smoothly. The short delay before it starts is unchanged.
+  ([#163](https://github.com/ATDev-Inc/omega-stick/pull/163))
 - **Chrome's "go to page" prompt now opens this project's console.** When the
   stick was plugged in, Chrome offered espp's generic board console, whose
   calibration link went to a page that does not exist on espp's site. The
