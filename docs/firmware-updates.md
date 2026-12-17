@@ -533,7 +533,7 @@ other slot is empty.
 ## Firmware versioning
 
 The base version is `MAJOR.MINOR.PATCH` in [version.txt](../version.txt) at the
-repo root (currently `0.1.0`). It is bumped by hand in the PR that warrants it:
+repo root (currently `0.2.0`). It is bumped by hand in the PR that warrants it:
 
 - **MAJOR:** the saved calibration/settings format or the console protocol
   become incompatible with older consoles or firmware.
