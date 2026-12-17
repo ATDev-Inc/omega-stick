@@ -62,6 +62,20 @@ what each part of the number means and how a release is cut.
 
 ### Fixed
 
+- **A held nudge keeps the button down without a hard push.** The button was
+  released as soon as the stick was below 80% of its range, so a push that
+  peaked lower gave one short click and could not drag. The default nudge exit
+  threshold is now 0.4 instead of 0.8, below the push needed to start a nudge.
+  The button also stays down a little longer if you bring the stick back
+  slowly, and for as long as the stick stays more than 40% out; raise the
+  threshold in the console if that gets in the way. A stick with saved settings
+  keeps its saved value: set it to 0.4 in the console and save.
+  ([#163](https://github.com/ATDev-Inc/omega-stick/pull/163))
+- **The cursor no longer jumps after a quick move with nudge clicks on.** The
+  movement held back while a push might still become a nudge was sent in one
+  report, up to 127 counts. It is now spread over several reports, so the
+  cursor catches up smoothly. The short delay before it starts is unchanged.
+  ([#163](https://github.com/ATDev-Inc/omega-stick/pull/163))
 - **Chrome's "go to page" prompt now opens this project's console.** When the
   stick was plugged in, Chrome offered espp's generic board console, whose
   calibration link went to a page that does not exist on espp's site. The
@@ -74,11 +88,10 @@ what each part of the number means and how a release is cut.
   again while the stick came back to center. A nudge is now recognized on any
   10 ms poll instead of once per time window, the cursor is held still from
   the start of a fast push, and it stays still after the click until the stick
-  is back at rest (or you push it out again by 0.2 of its travel). A nudge
-  that never goes past the exit threshold is one click as long as the nudge
-  time. The price is that a fast push which is not a nudge starts moving the
-  cursor a little late, by at most the nudge time; the cursor then catches
-  up, so no movement is lost. Slow pushes are unaffected, and so is
+  is back at rest (or you push it out again by 0.2 of its travel). The price
+  is that a fast push which is not a nudge starts moving the cursor a little
+  late, by at most the nudge time; the cursor then catches up, so no movement
+  is lost. Slow pushes are unaffected, and so is
   everything while nudge clicks are off (the default). The three nudge
   settings keep their saved values.
   ([#124](https://github.com/ATDev-Inc/omega-stick/pull/124))
