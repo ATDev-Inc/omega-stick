@@ -337,6 +337,19 @@ test("newerRelease", async () => {
   assert.throws(() => m.newerRelease({ tag: "0.2.0", tags }), /vMAJOR/);
 });
 
+test("previousRelease", async () => {
+  const m = await load();
+  const tags = "v0.1.1\nv0.2.0\nv0.10.0\nnightly\nv0.3.0-rc1\nv0.9.0\nv1.0\n";
+  assert.equal(m.previousRelease({ tag: "v0.10.0", tags }), "v0.9.0");
+  assert.equal(m.previousRelease({ tag: "v0.9.0", tags }), "v0.2.0");
+  assert.equal(m.previousRelease({ tag: "v0.2.0", tags }), "v0.1.1");
+  assert.equal(m.previousRelease({ tag: "v0.1.1", tags: "v0.1.1\nv0.2.0\n" }), "");
+  assert.equal(m.previousRelease({ tag: "v0.1.0", tags: "" }), "");
+  assert.equal(m.previousRelease({ tag: "v0.9.1", tags: "v0.9.0\r\nv0.9.1\r\n" }), "v0.9.0");
+  assert.equal(m.previousRelease({ tag: "v0.2.0", tags: "junk\nv0.2\nv0.3.0\n" }), "");
+  assert.throws(() => m.previousRelease({ tag: "0.2.0", tags }), /vMAJOR/);
+});
+
 test("fillReleaseId writes the id into the placeholder and nothing else", async () => {
   const m = await load();
   const notes = (await releaseJson()).body;
@@ -489,6 +502,13 @@ test("CLI: one run per subcommand", async (t) => {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "v0.3.0");
   r = cli("newer-release", "--tag", "v0.3.0", "--tags", tags);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "");
+
+  r = cli("previous-release", "--tag", "v0.3.0", "--tags", tags);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "v0.1.1");
+  r = cli("previous-release", "--tag", "v0.1.1", "--tags", tags);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "");
 

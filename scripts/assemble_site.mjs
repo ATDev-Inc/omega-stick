@@ -15,6 +15,21 @@
 // `gh release view TAG --json tagName,databaseId,isDraft,isPrerelease,assets`.
 // With --release-id, the release's databaseId must equal it (the release run
 // that started this deploy is for that release, not one recreated later).
+//
+// Optionally the site also carries the previous full release as a small site
+// of its own, so a bad latest release can be recovered from without it:
+//   [--previous-tag v0.1.1 --previous-tree <checkout of that tag> //    --previous-firmware <dir> --previous-release previous.json]
+// All four or none. The previous release gets the same checks as the main one,
+// and its version must be lower than --tag. It is laid out under
+// previous/<tag>/ (the tag is in the path, so an open tab can never get a
+// different version behind the same URL) as that tag's own index.html,
+// flash.html, site.css, console/index.html and the five firmware files, never
+// its service worker (only the console at console/ registers one). The one
+// fixed path is previous/latest.json, a byte copy of that release's
+// firmware/latest.json: the latest first-flash page reads it to link
+// previous/<tag>/flash.html. That older page installs its own image and links
+// its own console, with relative paths, for every tag.
+//
 // Nothing is written to --out unless every check passes. Files are copied byte
 // for byte, never rewritten.
 
@@ -29,6 +44,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROJECT, checkVersion, fileNames, sha256Hex } from "./release_feed.mjs";
+import { compareVersions } from "./release_signoff.mjs";
 
 const TAG_RE = /^v\d+\.\d+\.\d+$/;
 const SUMS_LINE_RE = /^([0-9a-f]{64}) {2}(\S+)$/;
@@ -199,10 +215,10 @@ export function checkFirmware(files, release, tag) {
 
 // Returns the copy plan: [{ src, dest }] with absolute src paths, plus the
 // optional files this tree lacks. `exists` is injectable for tests.
-export function planTree(treeDir, exists = existsSync) {
+export function planTree(treeDir, exists = existsSync, files = TREE_FILES) {
   const copies = [];
   const missingOptional = [];
-  for (const f of TREE_FILES) {
+  for (const f of files) {
     const src = join(treeDir, ...f.src.split("/"));
     if (exists(src)) {
       copies.push({ src, dest: f.dest });
@@ -231,8 +247,18 @@ export function parseArgs(argv) {
   for (const req of ["tree", "firmware", "release", "tag", "out"]) {
     if (!out[req]) throw new Error(`missing --${req}`);
   }
+  const given = PREVIOUS_ARGS.filter((k) => out[k]);
+  if (given.length !== 0 && given.length !== PREVIOUS_ARGS.length) {
+    throw new Error(`the --previous-* arguments go together: missing --${PREVIOUS_ARGS.find((k) => !out[k])}`);
+  }
   return out;
 }
+
+const PREVIOUS_ARGS = ["previous-tag", "previous-tree", "previous-firmware", "previous-release"];
+
+// The previous release's site is its tree's pages and console, not its service
+// worker.
+const PREVIOUS_TREE_FILES = TREE_FILES.filter((f) => f.dest !== "console/sw.js");
 
 function readFirmwareDir(dir, names) {
   const files = new Map();
@@ -243,19 +269,41 @@ function readFirmwareDir(dir, names) {
   return files;
 }
 
-export function run(args) {
-  checkTag(args.tag);
+// Reads and checks one release's JSON and firmware directory. Returns the
+// firmware files as a Map.
+function loadRelease(tag, releasePath, firmwareDir, releaseId) {
+  checkTag(tag);
   let release;
   try {
-    release = JSON.parse(readFileSync(args.release, "utf8"));
+    release = JSON.parse(readFileSync(releasePath, "utf8"));
   } catch (e) {
-    throw new Error(`cannot read release JSON ${args.release}: ${e.message}`);
+    throw new Error(`cannot read release JSON ${releasePath}: ${e.message}`);
   }
-  checkRelease(release, args.tag, args["release-id"]);
+  checkRelease(release, tag, releaseId);
+  const files = readFirmwareDir(firmwareDir, firmwareFileNames(tag.slice(1)));
+  checkFirmware(files, release, tag);
+  return files;
+}
+
+export function run(args) {
   const version = args.tag.slice(1);
-  const files = readFirmwareDir(args.firmware, firmwareFileNames(version));
-  checkFirmware(files, release, args.tag);
+  const files = loadRelease(args.tag, args.release, args.firmware, args["release-id"]);
   const plan = planTree(args.tree);
+
+  // The previous release, if any: the same checks, no release id (it did not
+  // start this run), and it must be older than the one being deployed.
+  let prev = null;
+  if (PREVIOUS_ARGS.some((k) => args[k])) {
+    const missing = PREVIOUS_ARGS.find((k) => !args[k]);
+    if (missing) throw new Error(`the --previous-* arguments go together: missing --${missing}`);
+    const ptag = args["previous-tag"];
+    const pfiles = loadRelease(ptag, args["previous-release"], args["previous-firmware"]);
+    if (compareVersions(ptag.slice(1), version) >= 0) {
+      throw new Error(`the previous release ${ptag} must be older than ${args.tag}`);
+    }
+    const pplan = planTree(args["previous-tree"], existsSync, PREVIOUS_TREE_FILES);
+    prev = { tag: ptag, version: ptag.slice(1), files: pfiles, plan: pplan };
+  }
   checkOut(args.out);
 
   // Every check has passed: only now touch the output directory.
@@ -270,7 +318,21 @@ export function run(args) {
   put(".nojekyll", Buffer.alloc(0));
   for (const c of plan.copies) put(c.dest, readFileSync(c.src));
   for (const name of firmwareFileNames(version)) put(`firmware/${name}`, files.get(name));
-  return { version, project: PROJECT, written, missingOptional: plan.missingOptional };
+  if (prev) {
+    const base = `previous/${prev.tag}`;
+    for (const c of prev.plan.copies) put(`${base}/${c.dest}`, readFileSync(c.src));
+    for (const name of firmwareFileNames(prev.version)) {
+      put(`${base}/firmware/${name}`, prev.files.get(name));
+    }
+    put("previous/latest.json", prev.files.get("latest.json"));
+  }
+  return {
+    version,
+    previousVersion: prev ? prev.version : null,
+    project: PROJECT,
+    written,
+    missingOptional: plan.missingOptional,
+  };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
