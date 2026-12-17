@@ -212,6 +212,18 @@ public:
     settings_.nudge_hold_time = time_window;
   }
 
+  /// Sets the four mouse speed factors live (see DeviceSettings::speed_*).
+  /// No change-notification is fired: the control loop reads settings() every
+  /// iteration. Persisted by SAVE_TO_FLASH like the nudge tuning. The caller
+  /// checks the range (SET_DIRECTION_SPEED does).
+  void set_direction_speed(float forward, float back, float left, float right) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settings_.speed_forward = forward;
+    settings_.speed_back = back;
+    settings_.speed_left = left;
+    settings_.speed_right = right;
+  }
+
   /// Turns nudge clicks on or off live, keeping the tuning values. No
   /// change-notification is fired: the control loop reads settings() every
   /// iteration and releases a held nudge as soon as it sees false.

@@ -217,6 +217,33 @@ TEST(store_nudge_enabled_saves_and_loads) {
   CHECK(again.settings().nudge_enabled);
 }
 
+TEST(store_direction_speed_is_live_fires_no_callback_and_saves_and_loads) {
+  TempDir dir("store_speed");
+  auto cfg = config_for(dir);
+  int fired = 0;
+  cfg.on_calibration_changed = [&]() { ++fired; };
+  {
+    OmegaStore store(cfg);
+    CHECK_EQ(store.settings().speed_forward, 1.0f);
+    store.set_direction_speed(0.5f, 1.5f, 0.75f, 2.0f);
+    CHECK_EQ(fired, 0);
+    const auto live = store.settings();
+    CHECK_EQ(live.speed_forward, 0.5f);
+    CHECK_EQ(live.speed_back, 1.5f);
+    CHECK_EQ(live.speed_left, 0.75f);
+    CHECK_EQ(live.speed_right, 2.0f);
+    std::error_code ec;
+    CHECK(store.save_to_flash(ec));
+    CHECK(!ec);
+  }
+  OmegaStore reloaded(cfg);
+  const auto s = reloaded.settings();
+  CHECK_EQ(s.speed_forward, 0.5f);
+  CHECK_EQ(s.speed_back, 1.5f);
+  CHECK_EQ(s.speed_left, 0.75f);
+  CHECK_EQ(s.speed_right, 2.0f);
+}
+
 // A settings file from firmware before the switch has no nudge_enabled key.
 TEST(store_settings_file_without_nudge_enabled_loads_as_enabled) {
   TempDir dir("store_nudge_missing");
