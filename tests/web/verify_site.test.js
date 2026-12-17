@@ -304,6 +304,36 @@ test("the directory URLs are checked: / and console/ are probed and reported", a
   });
 });
 
+test("a site with next/index.html gets the next/ directory target", async () => {
+  await withFixture({}, async (fx) => {
+    const m = await import(verUrl);
+    const asm = await import(asmUrl);
+    // Rebuild the site with a development console, and serve a copy of it.
+    const tree = path.join(fx.root, "tree");
+    const nextTree = path.join(fx.root, "next_tree");
+    const rel = path.join(nextTree, "components", "omega_calibration", "web");
+    fs.mkdirSync(rel, { recursive: true });
+    fs.writeFileSync(path.join(rel, "calibration_console.html"), "<html>next console</html>");
+    const site = path.join(fx.root, "site2");
+    asm.run({
+      tree,
+      firmware: path.join(fx.root, "firmware"),
+      release: path.join(fx.root, "release.json"),
+      tag: TAG,
+      out: site,
+      "next-tree": nextTree,
+      "next-commit": "0123456789abcdef0123456789abcdef01234567",
+    });
+    const { files } = m.expectedSite(site);
+    const paths = files.map((f) => f.path);
+    assert.ok(paths.includes("next/index.html"));
+    const dir = files.find((f) => f.path === "next/");
+    assert.ok(dir, "next/ is a target");
+    assert.equal(dir.url, "next/");
+    assert.equal(dir.sha256, files.find((f) => f.path === "next/index.html").sha256);
+  });
+});
+
 test("console/ answering 404 while console/index.html is fine fails", async () => {
   await withFixture({}, async (fx) => {
     fx.state.override = (p) => (p === "/omega-stick/console/" ? 404 : undefined);
