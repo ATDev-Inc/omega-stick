@@ -75,8 +75,8 @@ chosen so the stick works untouched.
 - Per-axis gain and inversion.
 - Tremor filter, available and default off (D8).
 - Named profiles, so one stick can serve more than one person or task.
-- Migration code for the saved-file schema when the first bump happens; the
-  `schema=1` key is already written (PER-3).
+- Migration code for the saved-file schema (PER-3). The first bump, calibration
+  schema 2 (tilt angles), had none: the old file cannot be converted.
 - On-device calibration gesture, for users who cannot reach the console (CAL-2).
 - XAC port selection (left or right stick) instead of the current fixed mapping.
 

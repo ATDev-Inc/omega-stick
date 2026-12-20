@@ -85,7 +85,7 @@ public:
     std::atomic<bool> sensor_observed{false};
     std::atomic<bool> have_calibration{false};
     std::atomic<int> last_sweep{-1};              ///< -1 none yet, 0 failed, 1 succeeded
-    std::atomic<double> center_x{0}, center_y{0}; ///< measured center, mT
+    std::atomic<double> center_x{0}, center_y{0}; ///< measured center, degrees of field tilt
     std::atomic<double> bx{0}, by{0};
   } live;
 

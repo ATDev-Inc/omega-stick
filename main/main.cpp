@@ -181,9 +181,9 @@ struct EspPorts : espp::omega_control::Ports {
               auto magnetic = tmag.read_magnetic(read_ec);
               if (read_ec)
                 return false;
-              *x = magnetic.x;
-              *y = magnetic.y;
-              return true;
+              // Calibrate in the same units the control loop reads: tilt angles.
+              return espp::OmegaCalibration::tilt_angles(magnetic.x, magnetic.y, magnetic.z, *x,
+                                                         *y);
             },
         .message = [](const std::string &text) { printf("%s\n", text.c_str()); },
         // CALIBRATION_PROGRESS to both links (refusals are dropped quietly),
@@ -729,7 +729,9 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
       // Nothing usable was read. Start from zero with the manual per-axis trim
       // (see MANUAL_OFFSET_X/Y above), which the console calibration keeps and
       // then persists. A saved but unusable calibration keeps its own offset
-      // instead: it might have been adjusted from the console since.
+      // instead: it might have been adjusted from the console since. A file
+      // from older firmware (Error::outdated_schema) is in mT, not tilt
+      // angles, so nothing in it, the offset included, is kept.
       center = {};
       range = {};
       espp::OmegaCalibration::set_manual_offset(center, MANUAL_OFFSET_X, MANUAL_OFFSET_Y);
@@ -998,14 +1000,12 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
         [&tmag, &sensor_read_ok, &sensor_conversion_count](float *x, float *y) {
           std::error_code read_ec;
           auto magnetic = tmag.read_magnetic(read_ec);
-          sensor_read_ok = !read_ec;
           sensor_conversion_count = magnetic.conversion_count;
-          if (read_ec) {
-            return false;
-          }
-          *x = magnetic.x;
-          *y = magnetic.y;
-          return true;
+          // The position is the field's tilt angle; a field too weak to give
+          // one counts as a failed read, so the fault monitor holds neutral.
+          sensor_read_ok = !read_ec && espp::OmegaCalibration::tilt_angles(magnetic.x, magnetic.y,
+                                                                           magnetic.z, *x, *y);
+          return sensor_read_ok;
         }));
     live_joystick = &js; // let on_calibration_changed re-apply live edits
 
@@ -1209,17 +1209,13 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
           std::error_code read_ec;
 
           auto magnetic = tmag.read_magnetic(read_ec);
-          sensor_read_ok = !read_ec;
           sensor_conversion_count = magnetic.conversion_count;
 
-          if (read_ec) {
-            return false;
-          }
-
-          *x = magnetic.x;
-          *y = magnetic.y;
-
-          return true;
+          // The position is the field's tilt angle; a field too weak to give
+          // one counts as a failed read, so the fault monitor holds neutral.
+          sensor_read_ok = !read_ec && espp::OmegaCalibration::tilt_angles(magnetic.x, magnetic.y,
+                                                                           magnetic.z, *x, *y);
+          return sensor_read_ok;
         }));
     live_joystick = &js;
 
