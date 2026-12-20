@@ -11,15 +11,21 @@ Evidence behind these requirements is in [docs/research/](research/).
 
 ## 1. Sensing and signal path
 
-- **SEN-1 [M]** Sample the TMAG5273 X and Y channels continuously at **≥1 kHz**
-  from a dedicated pinned FreeRTOS task.
-- **SEN-2 [M]** Use the ±40 mT range (x1 part) with **CONV_AVG = 4x**
-  (≈3.1 kSPS 3-axis), which gives real noise reduction while staying ~3x faster
-  than the sample requirement.
-- **SEN-3 [S]** Add an XY-only 4-byte burst read. The driver currently bursts 6
-  bytes from `X_MSB_RESULT`; XY-only is ≈158 µs against ≈202 µs at 400 kHz.
+- **SEN-1 [M]** Run the TMAG5273 in continuous conversion mode and read it once
+  per pass of the control loop: about **100 Hz in mouse mode** (10 ms sleep per
+  pass) and **200 Hz in XAC mode** (5 ms). The loop runs in its own FreeRTOS
+  task, which is not pinned to a core.
+- **SEN-2 [M]** Use the **HIGH range, ±266 mT on the A2 part** this project uses,
+  with **CONV_AVG = 32x** for the lowest noise. At 32x the sensor finishes about
+  400 three-axis conversions per second (≈2.4 ms each), so there is a new one
+  for every read at the SEN-1 rates.
+- **SEN-3 [S]** Add an XY-only 4-byte burst read. The driver currently bursts 7
+  bytes from `X_MSB_RESULT`: X, Y and Z, then `CONV_STATUS`. XY-only is ≈158 µs
+  against ≈225 µs at 400 kHz, but it leaves out the conversion counter in
+  `CONV_STATUS` that stuck-sensor detection uses (SEN-5).
 - **SEN-4 [S]** Use the sensor's `INT` pin as data-ready if the board exposes it,
-  rather than polling on a timer.
+  rather than polling on a timer. Not implemented: the pin is unused and both
+  control loops poll on a timer.
 - **SEN-5 [M]** Detect sensor loss (I2C failure, or conversion-ready stuck)
   within **500 ms** and surface it per STA-2.
 - **SEN-6 [M]** On sensor loss, hold all axes at center rather than transmitting
@@ -92,7 +98,7 @@ Evidence behind these requirements is in [docs/research/](research/).
 - **OUT-5 [M]** Set HID `bInterval` to **1 ms**. `espp::UsbDevice`'s
   `HidFunction` defaults `poll_interval_ms` to 10, which is only 100 Hz. **This
   default must be overridden explicitly.**
-- **OUT-6 [M]** Send reports on change, decimated from the ≥1 kHz sample task.
+- **OUT-6 [M]** Send reports on change, from the control loop in SEN-1.
 - **OUT-7 [M]** Keep HID reports **at or under 64 bytes**. There is a known
   ESP-IDF endpoint-stall defect with consecutive reports above 64 bytes.
 - **OUT-8 [M]** Expose the interface the configuration page needs (WebHID feature
@@ -174,9 +180,11 @@ Firmware updates (`UPD-`) sit here because they are what PER-1 has to survive.
 ## 8. Non-functional
 
 - **NFR-1 [M]** End-to-end latency, stick motion to HID report on the wire,
-  **≤5 ms** at the 95th percentile. The computed budget is ~2 to 3 ms at a 1 ms
-  bInterval; the sensor and I2C path together are under 0.5 ms and are never the
-  bottleneck.
+  **≤5 ms** at the 95th percentile. The target comes from a computed budget of ~2
+  to 3 ms, which assumed a 1 ms bInterval, 1 kHz sampling and 4x averaging. By
+  calculation (not yet measured) the firmware does not meet it today: at the
+  SEN-1 and SEN-2 settings a conversion takes ≈2.4 ms, the loop sleeps 5 or
+  10 ms per pass, and the HID poll interval is 10 ms (OUT-5).
 - **NFR-2 [M]** Sustained operation for **≥8 hours** with no drift requiring
   manual recalibration.
 - **NFR-3 [M]** No dynamic allocation in the sample or report path.
@@ -217,8 +225,8 @@ them. See the scope note in the [PRD](PRD.md).
   transport and IEC 62133-2 product-safety obligations for no v1 benefit.
 - **HW-6 [M]** Expose the TMAG5273 `INT` pin to a GPIO (enables SEN-4).
 - **HW-7 [S]** Magnet and sensor geometry chosen so that full mechanical throw
-  maps to a large fraction of the ±40 mT range, maximizing usable resolution of
-  the 12-bit ADC (one LSB ≈ 19.5 µT at that range).
+  maps to a large fraction of the ±266 mT range (SEN-2), maximizing usable
+  resolution of the 12-bit ADC (one LSB ≈ 130 µT at that range).
 - **HW-8 [M]** User-replaceable wear parts, with spares and drawings published.
   Since the body is printed, a worn part should be **reprintable rather than
   ordered**. Repairability is a direct countermeasure to the documented

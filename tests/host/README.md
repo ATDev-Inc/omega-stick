@@ -82,7 +82,7 @@ the XAC report tests' result).
 
 ### CMake options
 
-All default to OFF.
+All default to OFF except `OMEGA_HOST_BUILD_SIM`.
 
 | Option | Effect |
 |---|---|
@@ -90,6 +90,7 @@ All default to OFF.
 | `OMEGA_HOST_WERROR` | `-Werror` (`/WX` on MSVC) for the tests and the espp sources. espp headers are `SYSTEM` includes, so only project code can fail the build. |
 | `OMEGA_HOST_SANITIZE` | `-fsanitize=address,undefined` on GCC and Clang (not MSVC). Run with `ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`. Does not link with Windows clang (MSVC ABI): `stl_asan.lib` is missing; use Linux or MSVC `/fsanitize=address` separately. |
 | `OMEGA_HOST_COVERAGE` | `--coverage` on GCC and Clang. Summarise with `gcovr -r . --filter 'components/' --filter 'tests/host/' --exclude 'build.*'` after running ctest. |
+| `OMEGA_HOST_FUZZ` | Builds the libFuzzer frame fuzzer `omega_frame_fuzz` ([tests/fuzz](../fuzz/README.md)). Needs clang++ (GNU-style frontend) and `OMEGA_HOST_SANITIZE=ON`. Not run by ctest. |
 
 ```
 cmake -S tests/host -B build-san -DCMAKE_BUILD_TYPE=Debug   -DCMAKE_CXX_COMPILER=clang++ -DOMEGA_HOST_WERROR=ON -DOMEGA_HOST_SANITIZE=ON
@@ -169,10 +170,6 @@ Fixed, now plain tests:
 
 ## Component quirks the host build surfaced
 
-- hid-rp 1.3.3's `hid/rdf/short_item.hpp` uses `std::bit_cast` without
-  including `<bit>`. GCC's `<array>` happens to pull it in; clang with the
-  MSVC STL does not. `test_xac_report.cpp` includes `<bit>` first.
-
 - `omega_calibration.hpp` uses `M_PI`, which is a GNU/POSIX extension. The
   test build enables GNU extensions to match ESP-IDF's `gnu++2b`; a strict
   `-std=c++20` build fails. `std::numbers::pi` would remove the dependency.
@@ -181,12 +178,14 @@ Fixed, now plain tests:
   `make_error_code`. The specialisation needs a namespace-scope overload to
   work, so `ec == OmegaCalibration::Error::file_open_failed` does not
   compile. The tests go through `support::is_error()` instead.
-- The pinned espp `hid-rp` header `hid/rdf/short_item.hpp` uses
-  `std::bit_cast` without including `<bit>`. libstdc++ pulls it in
+- espp `hid-rp` before 1.3.8 used `std::bit_cast` in
+  `hid/rdf/short_item.hpp` without including `<bit>`. libstdc++ pulls it in
   transitively; the MSVC STL does not, so on Windows (clang with the MSVC STL,
-  or MSVC itself) the build fails with "no member named 'bit_cast' in
-  namespace 'std'". `CMakeLists.txt` force-includes `<bit>` (`-include bit`,
-  `/FIbit`) for every translation unit until that is fixed upstream.
+  or MSVC itself) the build failed with "no member named 'bit_cast' in
+  namespace 'std'". 1.3.8, the pinned version, includes it.
+  [cmake/omega_host.cmake](../../cmake/omega_host.cmake) still force-includes
+  `<bit>` (`-include bit`, `/FIbit`) for every translation unit, which is now
+  redundant.
 - `tmag5273.hpp`'s `convert_raw_to_mT()` is private, so `test_tmag5273.cpp`
   checks scaling through the public `read_x`/`read_z` readers over the fake
   register file. The header relies on `printf` being reachable transitively
