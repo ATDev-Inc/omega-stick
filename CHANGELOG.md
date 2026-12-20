@@ -11,6 +11,15 @@ what each part of the number means and how a release is cut.
 
 ### Added
 
+- **Adjustable mouse speed for each direction.** If the cursor moves faster one
+  way than another for the same push, the console's new "Mouse speed by
+  direction" section lets you turn forward, back, left and right down or up
+  between 25 and 200 percent. It applies in mouse mode only and leaves nudge
+  clicks as they are. A full push in a direction you turned down tops out at
+  that percentage of full speed, and at a low setting the slowest movement
+  becomes one count every few polls. Every direction stays at 100 percent until
+  you change it, so nothing differs after an update. Firmware older than this
+  does not have the setting, and the console says so. ([#152](https://github.com/ATDev-Inc/omega-stick/pull/152))
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the
   page opens again with no internet, so you can still connect the stick and

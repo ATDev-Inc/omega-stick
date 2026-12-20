@@ -93,14 +93,18 @@ TEST(service_get_state_encodes_snapshot) {
   CHECK_EQ(stream::get_u32(std::span<const uint8_t>(p).subspan(74)), 120u);
   CHECK_EQ(p[78], 1); // XAC
   CHECK_EQ(p[79], 0); // nudge clicks off (the default)
+  // Mouse speed factors, all 1.0 by default.
+  for (size_t i = 0; i < 4; ++i) {
+    CHECK_NEAR(support::get_f32(p, 80 + 4 * i), 1.0f, 1e-6);
+  }
 }
 
-TEST(service_state_reports_nudge_enabled_as_the_last_byte) {
+TEST(service_state_reports_nudge_enabled_after_the_input_mode) {
   Fixture fx("svc_state_nudge");
   fx.store.set_nudge_enabled(false);
   auto reply = fx.request(Msg::GetState);
   CHECK(is(reply, Msg::State));
-  CHECK_EQ(reply.payload.size(), size_t{80});
+  CHECK_EQ(reply.payload.size(), size_t{96});
   CHECK_EQ(reply.payload[79], 0);
 
   fx.store.set_nudge_enabled(true);
@@ -135,6 +139,71 @@ TEST(service_set_nudge_enabled_rejects_other_values_and_lengths) {
   }
   // The rejected requests left the default in place.
   CHECK(!fx.store.settings().nudge_enabled);
+}
+
+namespace {
+std::vector<uint8_t> speed_payload(float forward, float back, float left, float right) {
+  std::vector<uint8_t> p;
+  support::put_f32(p, forward);
+  support::put_f32(p, back);
+  support::put_f32(p, left);
+  support::put_f32(p, right);
+  return p;
+}
+} // namespace
+
+TEST(service_set_direction_speed_applies_live_and_state_reports_it) {
+  Fixture fx("svc_speed");
+  fx.store.set_nudge_settings(0.45f, 0.75f, std::chrono::milliseconds(120));
+  const auto reply = fx.request(Msg::SetDirectionSpeed, speed_payload(0.5f, 1.25f, 0.25f, 2.0f));
+  CHECK(is(reply, Msg::Ok));
+  CHECK_EQ(stream::get_u32(reply.payload), 0u);
+  auto s = fx.store.settings();
+  CHECK_EQ(s.speed_forward, 0.5f);
+  CHECK_EQ(s.speed_back, 1.25f);
+  CHECK_EQ(s.speed_left, 0.25f);
+  CHECK_EQ(s.speed_right, 2.0f);
+  CHECK_NEAR(s.nudge_distance_threshold, 0.45f, 1e-6); // other settings untouched
+
+  const auto state = fx.request(Msg::GetState);
+  CHECK_EQ(state.payload.size(), size_t{96});
+  CHECK_EQ(support::get_f32(state.payload, 80), 0.5f);
+  CHECK_EQ(support::get_f32(state.payload, 84), 1.25f);
+  CHECK_EQ(support::get_f32(state.payload, 88), 0.25f);
+  CHECK_EQ(support::get_f32(state.payload, 92), 2.0f);
+
+  // The limits themselves are valid.
+  CHECK(is(fx.request(Msg::SetDirectionSpeed, speed_payload(0.25f, 0.25f, 2.0f, 2.0f)), Msg::Ok));
+}
+
+TEST(service_set_direction_speed_rejects_bad_values_and_changes_nothing) {
+  Fixture fx("svc_speed_bad");
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  const std::vector<std::vector<uint8_t>> bad = {speed_payload(0.24f, 1, 1, 1),
+                                                 speed_payload(1, 2.01f, 1, 1),
+                                                 speed_payload(1, 1, 0.0f, 1),
+                                                 speed_payload(1, 1, 1, -1.0f),
+                                                 speed_payload(nan, 1, 1, 1),
+                                                 speed_payload(1, 1, 1, nan),
+                                                 speed_payload(inf, 1, 1, 1),
+                                                 speed_payload(1, -inf, 1, 1),
+                                                 speed_payload(0.5f, 0.5f, 0.5f, 3.0f),
+                                                 {},
+                                                 {1, 2, 3},
+                                                 std::vector<uint8_t>(15, 0),
+                                                 std::vector<uint8_t>(17, 0),
+                                                 std::vector<uint8_t>(12, 0)};
+  for (const auto &payload : bad) {
+    const auto reply = fx.request(Msg::SetDirectionSpeed, payload);
+    CHECK(is(reply, Msg::Error));
+    CHECK_EQ(stream::get_u32(reply.payload), static_cast<uint32_t>(std::errc::invalid_argument));
+  }
+  const auto s = fx.store.settings();
+  CHECK_EQ(s.speed_forward, 1.0f);
+  CHECK_EQ(s.speed_back, 1.0f);
+  CHECK_EQ(s.speed_left, 1.0f);
+  CHECK_EQ(s.speed_right, 1.0f);
 }
 
 TEST(service_set_manual_offset_updates_store_and_replies_ok) {

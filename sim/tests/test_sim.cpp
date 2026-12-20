@@ -91,6 +91,19 @@ TEST(script_deadzone_limits_apply_unless_the_step_expects_invalid) {
       !valid(R"({"at_ms":0,"action":"set_deadzone","value":{"center":0.9},"expect_reply":"ok"})"));
 }
 
+TEST(script_direction_speed_limits_apply_unless_the_step_expects_invalid) {
+  CHECK(valid(R"({"at_ms":0,"action":"set_direction_speed","value":{"forward":0.25,"right":2}})"));
+  CHECK(!valid(R"({"at_ms":0,"action":"set_direction_speed"})"));
+  CHECK(!valid(R"({"at_ms":0,"action":"set_direction_speed","value":{}})"));
+  CHECK(!valid(R"({"at_ms":0,"action":"set_direction_speed","value":{"up":1}})"));
+  CHECK(!valid(R"({"at_ms":0,"action":"set_direction_speed","value":{"forward":0.1}})"));
+  CHECK(!valid(R"({"at_ms":0,"action":"set_direction_speed","value":{"left":2.1}})"));
+  CHECK(valid(
+      R"({"at_ms":0,"action":"set_direction_speed","value":{"left":2.1},"expect_reply":"invalid"})"));
+  CHECK(!valid(
+      R"({"at_ms":0,"action":"set_direction_speed","value":{"left":"x"},"expect_reply":"invalid"})"));
+}
+
 TEST(script_rejects_malformed_steps) {
   CHECK(!valid(R"({"stick":[0,0]})"));                        // no at_ms
   CHECK(!valid(R"({"at_ms":0})"));                            // no body
