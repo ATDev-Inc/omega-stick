@@ -26,8 +26,8 @@ Calibration schema 2 stores positions as tilt angles in degrees
 (`OmegaCalibration::tilt_angles()`: `atan2(Bx, |Bz|)` and `atan2(By, |Bz|)`)
 instead of raw mT. A schema 1 calibration file cannot be converted, because it
 does not record the Z field, so it fails to load with `Error::outdated_schema`
-and the stick waits for a calibration from the console, as a new board does
-(D26). The settings file is unchanged and still loads. Adding a key under the same schema
+and the stick waits for a calibration, as a new board does (D26): it
+calibrates itself once left still for a moment (D27), or from the console. The settings file is unchanged and still loads. Adding a key under the same schema
 does not change the number; only a change that old firmware cannot read does (a
 MAJOR bump, see [docs/firmware-updates.md](../../docs/firmware-updates.md#firmware-versioning)).
 

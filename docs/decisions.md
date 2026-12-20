@@ -560,6 +560,10 @@ the original decision.
 
 ## D26: No usable calibration: boot quiet and calibrate from the console
 
+> **Amended by [D27](#d27-the-stick-calibrates-itself-as-it-is-used).** The
+> hold below now also ends when the stick calibrates itself, which it does once
+> it has been left still for a moment; the console calibration is optional.
+
 A stick without a usable calibration boots quiet. It does not run the
 interactive sweep at boot and does not halt: USB, the console service and the
 control loop all start, and the output is held neutral, through the same path
@@ -597,6 +601,69 @@ anything. The manual trim constants in `main.cpp` are applied to the empty
 calibration so the first console calibration keeps them, as the boot sweep did.
 The DIAGNOSTICS field is additive: older consoles stop after the reset list,
 and the console reads a payload without it as "not reported".
+
+## D27: The stick calibrates itself as it is used
+
+**Decision.** The user does not have to run a calibration. Self-calibration
+(`OmegaCalibration::AutoCalibrator`, driven from `omega_control`) does two
+things:
+
+- **Center, when there is no usable calibration.** While the D26 hold is in
+  effect, the control loop collects 50 consecutive good readings (0.5 s on the
+  mouse loop). If they all lie within `still_radius` (1 degree of tilt) of
+  their mean, the stick was left alone: the mean becomes the center, their
+  spread the noise radius, and every side gets a tiny default reach
+  (`default_range`, 2 degrees, raised to six noise radii on a noisy sensor),
+  so the first push toward each side grows it to the user's own reach. The
+  result is applied, saved at once, and the
+  hold ends. A moving stick restarts the window, so the output stays neutral
+  until the stick is let go. A board with a usable saved calibration keeps it;
+  drift correction (CAL-5) handles small changes of its center.
+- **Reach, as the stick is used.** Whenever a (median-of-3 filtered) reading
+  goes more than 2 % past a side's recorded reach, that side's reach grows to
+  the reading at once. A side also shrinks: when the last 3 pushes toward it
+  (each from leaving the center to coming back) all fell short of its reach,
+  the reach comes down to the furthest of them. Only pushes within about 15
+  degrees of the side's axis and at least 40 % of its reach count, so
+  diagonals and small adjustments leave it alone, and a reach the noise would
+  swamp is refused. Each side learns on its own (CAL-4). The learned
+  calibration is saved once the stick has rested for 3 s, at most once every
+  30 s.
+
+The console sweep (`START_CALIBRATION`) stays, as an optional reset: it
+replaces the center and range, and learning continues from its result.
+
+**Why.** Calibration should ask nothing of the user. A center from a still
+stick and a reach from ordinary use give the same per-side mapping the sweep
+does without a separate step. The default reach started at 8 degrees, but on
+hardware a full push did not reach it and the cursor stayed slow; a tiny
+default works for any stick's throw, since growth takes it to the user's reach
+on the first push. Reach first grew only, but on hardware a side whose
+reach was recorded too far (a hard push or a slip) stayed slow until a console
+calibration; shrinking after a few short pushes recovers within seconds of
+use. Shrinking to the furthest of several pushes, not to each one, keeps the
+feel from following every gentle movement.
+
+**Consequences and limits.**
+
+- D26 still decides what happens without a usable calibration (boot quiet,
+  output neutral), but the hold now usually ends by itself within a second of
+  the stick being let go, instead of waiting for the console.
+- A stick held deflected but motionless while it looks for its center takes
+  that position as its center. Drift correction only moves the center inside
+  the deadzone, so this lasts until a console calibration.
+- There is no slip guard beyond the median filter: a reading past the reach for
+  more than one sample (for example the stick slipping in its socket) grows
+  that side, which then needs more travel for the same speed until 3 ordinary
+  pushes toward it bring it back.
+- A user who makes only partial pushes toward a side for a while gets a
+  faster cursor on that side, since the reach follows the furthest of the
+  last 3 pushes; one full push brings it back.
+- The first push toward each side after the center is found runs at full
+  speed as soon as it passes the tiny default reach, until the reach catches
+  up with it; later pushes are proportional.
+- `still_radius` and the shrink settings are first guesses and are to be
+  tuned on hardware.
 
 ---
 

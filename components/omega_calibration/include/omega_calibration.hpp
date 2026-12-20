@@ -15,6 +15,7 @@
 #include <system_error>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "file_system.hpp"
@@ -1078,7 +1079,7 @@ public:
   /// usable_radius. Call this after range_calibration() has produced a
   /// RangeResult, then use the updated CenterResult when building the
   /// Joystick.
-  void finalize_center_deadzone(CenterResult &center, const RangeResult &range) const {
+  static void finalize_center_deadzone(CenterResult &center, const RangeResult &range) {
     float deadzone = 0.0f;
     if (range.usable_radius > 0.0f) {
       deadzone = (center.noise_radius * CENTER_MARGIN) / range.usable_radius;
@@ -1172,6 +1173,309 @@ public:
     Config config_;
     std::optional<std::chrono::steady_clock::time_point> idle_since_;
     std::optional<std::chrono::steady_clock::time_point> last_nudge_;
+  };
+
+  /// Self-calibration (D27): the stick calibrates itself while it is used,
+  /// so the user never has to run a calibration. The console sweep remains
+  /// as an optional reset (it replaces the range this learns).
+  ///
+  /// Two parts, both fed the joystick's RAW reading every loop tick:
+  ///
+  ///  - seek_center(), only while there is no usable calibration (a new
+  ///    board, or a saved file that cannot be used): collects
+  ///    `center_window` readings and, if they all lie within `still_radius`
+  ///    of their mean (the stick was left alone), takes that mean as the
+  ///    center and their spread as the noise radius, with a default reach of
+  ///    `default_range` on every side. A moving stick restarts the window.
+  ///  - learn(), once calibrated: whenever a (median-of-3 filtered) reading
+  ///    goes past a side's recorded reach by more than `growth_step` of it,
+  ///    that side's reach grows to the reading at once. It also follows each
+  ///    push toward a side, from leaving the center until coming back; once
+  ///    `shrink_after_pushes` pushes in a row have fallen short of the reach,
+  ///    the reach comes down to the furthest of them. So a reach recorded
+  ///    too far (a hard push, the stick slipping in its socket, a default
+  ///    beyond what the stick can tilt) does not leave that side slow. Only
+  ///    pushes close to the side's axis and at least `push_count_fraction`
+  ///    of the reach count, so diagonals and small adjustments do not speed
+  ///    the cursor up. Each side learns on its own (CAL-4).
+  ///
+  /// should_save() rations flash writes: after learning, it says to save
+  /// once the stick has rested for `save_after_rest`, at most once per
+  /// `min_save_interval`.
+  ///
+  /// Only the median filter guards against outliers: a reading that is past
+  /// the reach for longer than one sample (for example the stick slipping in
+  /// its socket) does grow it.
+  class AutoCalibrator {
+  public:
+    struct Config {
+      /// Readings in the center window (0.5 s on the 10 ms mouse loop).
+      int center_window{50};
+      /// Largest distance (degrees of tilt) of any window reading from the
+      /// window's mean for the stick to count as left alone. A first guess,
+      /// to be tuned on hardware: above the sensor's noise, below a hand.
+      float still_radius{1.0f};
+      /// Reach (degrees of tilt) assumed on every side before any is
+      /// learned. Tiny on purpose, below any stick's full tilt, so the
+      /// first push toward each side grows it to that push and the reach
+      /// is then the user's own; an 8 degree guess left a short-throw stick
+      /// slow, its full push never reaching the default. Raised to
+      /// 2 x MIN_USABLE_TO_NOISE_RATIO noise radii when the sensor is
+      /// noisier than that allows.
+      float default_range{2.0f};
+      /// Range deadzone of a self-found calibration (the sweep derives its
+      /// own from sector coverage, which self-calibration does not have).
+      float range_deadzone{0.05f};
+      /// A side grows only when a reading passes its reach by more than
+      /// this fraction of it, so a slow push does not re-apply the
+      /// calibration on every tick.
+      float growth_step{0.02f};
+      /// Pushes in a row toward a side that must all fall short of its reach
+      /// before it shrinks to the furthest of them (at most
+      /// MAX_SHRINK_PUSHES; 0 turns shrinking off).
+      int shrink_after_pushes{3};
+      /// A push counts toward shrinking only if it reached at least this
+      /// fraction of the side's reach: smaller ones are fine adjustments.
+      float push_count_fraction{0.4f};
+      /// A push toward a side ends when the stick comes back within this
+      /// fraction of the side's reach.
+      float push_release_fraction{0.25f};
+      /// A reading counts toward a push's furthest point only when its
+      /// sideways part is at most this fraction of its part along the side's
+      /// axis (0.27 is about 15 degrees), so a diagonal push, which never
+      /// goes as far along either axis, does not shrink a side.
+      float push_axis_ratio{0.27f};
+      /// Mapped magnitude at or below which the stick counts as at rest.
+      float rest_magnitude{0.05f};
+      std::chrono::milliseconds save_after_rest{std::chrono::seconds(3)};
+      std::chrono::milliseconds min_save_interval{std::chrono::seconds(30)};
+    };
+
+    AutoCalibrator()
+        : config_({}) {}
+    explicit AutoCalibrator(const Config &config)
+        : config_(config) {}
+
+    const Config &config() const { return config_; }
+
+    /// Feeds one raw reading while there is no usable calibration. Returns
+    /// true once a still window has been found: `center` then holds the new
+    /// center (its manual offset kept, so the effective center is the rest
+    /// position), noise radius and deadzone, and `range` the default reach.
+    /// Otherwise leaves both untouched.
+    bool seek_center(float raw_x, float raw_y, CenterResult &center, RangeResult &range) {
+      if (!std::isfinite(raw_x) || !std::isfinite(raw_y)) {
+        window_.clear();
+        return false;
+      }
+      window_.emplace_back(raw_x, raw_y);
+      if (static_cast<int>(window_.size()) < std::max(1, config_.center_window)) {
+        return false;
+      }
+      float mean_x = 0.0f, mean_y = 0.0f;
+      for (const auto &[x, y] : window_) {
+        mean_x += x;
+        mean_y += y;
+      }
+      mean_x /= static_cast<float>(window_.size());
+      mean_y /= static_cast<float>(window_.size());
+      std::vector<float> radii;
+      radii.reserve(window_.size());
+      for (const auto &[x, y] : window_) {
+        radii.push_back(std::hypot(x - mean_x, y - mean_y));
+      }
+      window_.clear();
+      std::sort(radii.begin(), radii.end());
+      if (radii.back() > config_.still_radius) {
+        return false; // the stick moved: start a new window
+      }
+      const size_t noise_index =
+          static_cast<size_t>(CENTER_PERCENTILE * static_cast<float>(radii.size() - 1));
+
+      CenterResult found = center;
+      found.center_x = mean_x - center.manual_offset_x;
+      found.center_y = mean_y - center.manual_offset_y;
+      found.noise_radius = radii[noise_index];
+      const float start =
+          std::max(config_.default_range, 2.0f * MIN_USABLE_TO_NOISE_RATIO * found.noise_radius);
+      RangeResult reach;
+      reach.min_x = -start;
+      reach.max_x = start;
+      reach.min_y = -start;
+      reach.max_y = start;
+      reach.deadzone = std::clamp(config_.range_deadzone, 0.0f, MAX_RANGE_DEADZONE);
+      refresh_radii(reach);
+      std::error_code ec;
+      if (!check_usable(found, reach, ec)) {
+        return false; // only with a misconfigured default_range / still_radius
+      }
+      finalize_center_deadzone(found, reach);
+      center = found;
+      range = reach;
+      reset();
+      return true;
+    }
+
+    /// Most pushes shrink_after_pushes can name.
+    static constexpr int MAX_SHRINK_PUSHES = 8;
+
+    /// Feeds one raw reading once calibrated. Returns true when a side's
+    /// reach grew or shrank: `range` (usable radius included) and `center`'s
+    /// deadzone are updated, and the caller should push them into the
+    /// joystick.
+    bool learn(float raw_x, float raw_y, CenterResult &center, RangeResult &range) {
+      if (!std::isfinite(raw_x) || !std::isfinite(raw_y)) {
+        return false;
+      }
+      // Learning refines a usable calibration; it does not make one (that is
+      // seek_center()'s job, or the sweep's).
+      std::error_code unusable;
+      if (!check_usable(center, range, unusable)) {
+        return false;
+      }
+      const float dx = filter_x_.update(raw_x) - center.effective_center_x();
+      const float dy = filter_y_.update(raw_y) - center.effective_center_y();
+      // Below the sweep's coverage floor a reading is resting noise, and must
+      // not stretch a side whose recorded reach happens to be tiny.
+      const bool beyond_noise =
+          std::hypot(dx, dy) > MIN_USABLE_TO_NOISE_RATIO * center.noise_radius;
+      // Each side as a distance along its own direction: +x, -x, +y, -y.
+      const float along[4] = {dx, -dx, dy, -dy};
+      const float across[4] = {dy, dy, dx, dx};
+      float *reach[4] = {&range.max_x, &range.min_x, &range.max_y, &range.min_y};
+      const float sign[4] = {1.0f, -1.0f, 1.0f, -1.0f};
+      const float step = 1.0f + config_.growth_step;
+
+      RangeResult learned = range;
+      float *learned_reach[4] = {&learned.max_x, &learned.min_x, &learned.max_y, &learned.min_y};
+      bool changed = false;
+      for (int i = 0; i < 4; ++i) {
+        const float current = sign[i] * *reach[i];
+        float next = current;
+        if (beyond_noise && along[i] > current * step) {
+          next = along[i];
+        }
+        if (const auto shrunk = follow_push(sides_[i], along[i], across[i], next)) {
+          next = *shrunk;
+        }
+        if (next != current) {
+          *learned_reach[i] = sign[i] * next;
+          changed = true;
+        }
+      }
+      if (!changed) {
+        return false;
+      }
+      refresh_radii(learned);
+      std::error_code ec;
+      if (!check_usable(center, learned, ec)) {
+        return false; // never shrink into a calibration the noise would swamp
+      }
+      range = learned;
+      finalize_center_deadzone(center, range);
+      dirty_ = true;
+      return true;
+    }
+
+    /// True when learned reach is waiting to be saved and the stick has now
+    /// rested (mapped magnitude at or below rest_magnitude) for
+    /// save_after_rest, and the last save was at least min_save_interval ago.
+    /// A true return counts as the save.
+    bool should_save(float mapped_magnitude, std::chrono::steady_clock::time_point now) {
+      if (mapped_magnitude > config_.rest_magnitude) {
+        rest_since_.reset();
+        return false;
+      }
+      if (!rest_since_) {
+        rest_since_ = now;
+      }
+      if (!dirty_ || now - *rest_since_ < config_.save_after_rest) {
+        return false;
+      }
+      if (last_save_ && now - *last_save_ < config_.min_save_interval) {
+        return false;
+      }
+      dirty_ = false;
+      last_save_ = now;
+      return true;
+    }
+
+    /// Whether learned reach has not been saved yet.
+    bool dirty() const { return dirty_; }
+
+    /// Restarts the center window and the filters and forgets unsaved
+    /// learning, e.g. after a console sweep (which saves its own result).
+    void reset() {
+      window_.clear();
+      filter_x_.reset();
+      filter_y_.reset();
+      rest_since_.reset();
+      dirty_ = false;
+      sides_ = {};
+    }
+
+  private:
+    // The pushes toward one side, for shrinking its reach.
+    struct SidePushes {
+      bool active{false};
+      float peak{0.0f}; // furthest on-axis distance of the push under way
+      std::array<float, MAX_SHRINK_PUSHES> recent{};
+      int count{0};
+      int next{0};
+    };
+
+    // Follows the pushes toward one side (`along` its direction, `across`
+    // it). When a push ends, records how far it went; returns the reach to
+    // shrink to once the last shrink_after_pushes pushes all fell short.
+    std::optional<float> follow_push(SidePushes &side, float along, float across, float reach) {
+      const int n = std::min(config_.shrink_after_pushes, MAX_SHRINK_PUSHES);
+      if (n <= 0 || reach <= 0.0f) {
+        return std::nullopt;
+      }
+      if (along > config_.push_release_fraction * reach) {
+        side.active = true;
+        if (std::abs(across) <= config_.push_axis_ratio * along) {
+          side.peak = std::max(side.peak, along);
+        }
+        return std::nullopt;
+      }
+      if (!side.active) {
+        return std::nullopt;
+      }
+      side.active = false;
+      const float peak = std::exchange(side.peak, 0.0f);
+      if (peak < config_.push_count_fraction * reach) {
+        return std::nullopt; // a small adjustment, or a diagonal push
+      }
+      side.recent[static_cast<size_t>(side.next)] = peak;
+      side.next = (side.next + 1) % n;
+      side.count = std::min(side.count + 1, n);
+      if (side.count < n) {
+        return std::nullopt;
+      }
+      const float furthest = *std::max_element(side.recent.begin(), side.recent.begin() + n);
+      if (furthest * (1.0f + config_.growth_step) >= reach) {
+        return std::nullopt; // reached, or near enough not to re-apply
+      }
+      return furthest;
+    }
+
+    // The weakest side's reach, which the center deadzone is a fraction of.
+    // The sector statistics only a sweep produces are set to the plain reach.
+    static void refresh_radii(RangeResult &range) {
+      range.usable_radius = std::min({std::abs(range.min_x), std::abs(range.max_x),
+                                      std::abs(range.min_y), std::abs(range.max_y)});
+      range.reliable_max_radius = range.usable_radius;
+      range.normalized_max_radius = range.usable_radius > 0.0f ? 1.0f : 0.0f;
+    }
+
+    Config config_;
+    std::vector<std::pair<float, float>> window_;
+    MedianFilter3 filter_x_, filter_y_;
+    std::optional<std::chrono::steady_clock::time_point> rest_since_;
+    std::optional<std::chrono::steady_clock::time_point> last_save_;
+    bool dirty_{false};
+    std::array<SidePushes, 4> sides_{};
   };
 
   /// Decides when the sensor can no longer be trusted, so the caller can

@@ -216,13 +216,15 @@ repeating it at a later time. `mouse_moved` needs at least 3 counts of net
 motion; below that it reads `none`.
 
 Scenarios kept in [sim/scenarios/](../sim/scenarios/) run headless in CI.
-`fresh_board_calibrates.json` checks that a fresh board stays neutral until the
-console calibrates it, `finish_calibration_early.json` that a sweep missing one
+`fresh_board_calibrates.json` checks that a fresh board stays neutral while the
+stick moves, calibrates itself once the stick is left still (D27), moves the
+cursor every way and keeps its calibration across a restart, `finish_calibration_early.json` that a sweep missing one
 diagonal ends on FINISH_CALIBRATION and still calibrates (and that the request
 is refused outside the range sweep), and `unusable_calibration_boots_quiet.json` that a saved
 calibration below the usable-to-noise ratio boots quiet, reports it in
-GET_DIAGNOSTICS, survives a failed sweep still quiet, and resumes after a good
-one. `nudge_switch_off.json` checks that nudge clicks are off on a fresh board (nudges only
+GET_DIAGNOSTICS while the stick moves, and is replaced by self-calibration once
+the stick is left still. (That a failed sweep keeps the hold is a host test:
+in a scenario the resting stick calibrates itself first.) `nudge_switch_off.json` checks that nudge clicks are off on a fresh board (nudges only
 move the cursor), turns them on and off again, and checks the choice survives a
 saved restart. `nudge_keeps_cursor_still.json` checks that the cursor does not move around a
 nudge: neither during a quick push and release, nor when the stick is held below the nudge
@@ -237,10 +239,12 @@ sticks with no console attached.
 - One link. The device has a WebUSB and a Web Serial stream with a service
   each; the simulator has the one WebSocket stream and one service.
 - As on the device, a board with no usable calibration runs no sweep at boot:
-  it starts with its output held neutral (D26) and calibrates when the console
-  sends `START_CALIBRATION`. That sweep needs the stick to move: play the
-  `calibrate` pattern (or a script that does) while it runs, as every scenario
-  does at its start.
+  it starts with its output held neutral (D26) and calibrates itself once the
+  stick has been still for half a second (D27), or when the console sends
+  `START_CALIBRATION`. A script that wants the board to stay uncalibrated has
+  to keep the stick moving. The sweep needs the stick to move too: play the
+  `calibrate` pattern (or a script that does) while it runs, as most scenarios
+  do at their start.
 - Simulated flash is a directory: the process changes into `--data`, which is
   where the espp file system keeps its files off the device.
 - An uploaded image is checked for the image magic and an `esp_app_desc_t` at

@@ -262,6 +262,19 @@ struct SimPorts : espp::omega_control::Ports {
     }
   }
 
+  void auto_calibrated(espp::OmegaCalibration::CenterResult &center,
+                       const espp::OmegaCalibration::RangeResult &range) override {
+    apply_drift(center, range);
+    save_to_flash();
+    if (needs_calibration.exchange(false)) {
+      host.console_text("Self-calibration found the center; output resumes.");
+    }
+    // sim: telemetry for the scenarios' calibrated / center_max checks.
+    host.live.center_x = center.center_x;
+    host.live.center_y = center.center_y;
+    host.live.have_calibration = true;
+  }
+
   void apply_drift(espp::OmegaCalibration::CenterResult &center,
                    const espp::OmegaCalibration::RangeResult &range) override {
     store.set_measured_calibration(center, range);
@@ -488,8 +501,9 @@ std::string boot(Host &host, int reset_reason) {
   espp::OmegaCalibration::RangeResult range;
   std::error_code cal_ec;
 
-  // D26, as in main.cpp: without a usable calibration the board boots quiet and
-  // waits for a calibration from the console. No sweep runs at boot.
+  // D26/D27, as in main.cpp: without a usable calibration the board boots quiet
+  // until it calibrates itself (still for a moment) or the console calibrates
+  // it. No sweep runs at boot.
   if (espp::OmegaCalibration::load(center, range, calibration_path, cal_ec)) {
     host.console_text("Loaded existing calibration.");
   } else {
@@ -501,8 +515,8 @@ std::string boot(Host &host, int reset_reason) {
       espp::OmegaCalibration::set_manual_offset(center, MANUAL_OFFSET_X, MANUAL_OFFSET_Y);
     }
     host.console_text(format("No usable calibration (%s).", cal_ec.message().c_str()));
-    host.console_text("Output is held neutral until a calibration succeeds: connect the "
-                      "calibration console and use \"Re-run calibration\".");
+    host.console_text("Output is held neutral until the stick has been left still for a "
+                      "moment (self-calibration) or a console calibration succeeds.");
   }
 
   store.set_calibration(center, range);

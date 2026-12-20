@@ -82,6 +82,7 @@ struct FakePorts : oc::Ports {
   oc::StickSample post_sweep;
   Clock::time_point clock{};
   Cal::CenterResult last_applied;
+  Cal::RangeResult last_range;
   float live_offset_x{0.0f};
   float live_offset_y{0.0f};
 
@@ -102,9 +103,15 @@ struct FakePorts : oc::Ports {
     return sweep_ok;
   }
   void save_to_flash() override { calls.push_back("save"); }
-  void apply_drift(Cal::CenterResult &c, const Cal::RangeResult &) override {
+  void auto_calibrated(Cal::CenterResult &c, const Cal::RangeResult &r) override {
+    calls.push_back("auto_calibrated");
+    last_applied = c;
+    last_range = r;
+  }
+  void apply_drift(Cal::CenterResult &c, const Cal::RangeResult &r) override {
     calls.push_back("apply_drift");
     last_applied = c;
+    last_range = r;
   }
   // Not recorded in `calls`, so the exact-sequence checks are unaffected.
   void refresh_manual_offset(Cal::CenterResult &c) override {
@@ -836,6 +843,12 @@ TEST(control_recalibration_failure_still_sends_neutral_and_keeps_the_old_calibra
   ports.clock = at(1000);
   oc::MouseState s;
   s.common.center.center_x = 1.0f;
+  // A consistent old calibration: usable_radius is the weakest side's reach,
+  // so self-calibration (D27) has nothing to learn from the raw 0 reading.
+  s.common.range.min_x = -30.0f;
+  s.common.range.max_x = 30.0f;
+  s.common.range.min_y = -30.0f;
+  s.common.range.max_y = 30.0f;
   s.common.range.usable_radius = 30.0f;
   oc::mouse_tick(s, input(0.0f, FORWARD_Y * 0.9f, 0), ports);
   ports.calls.clear();
@@ -1559,6 +1572,187 @@ TEST(control_xac_needs_calibration_centers_the_gamepad) {
   CHECK_EQ(ports.count("run_sweep"), 1);
   oc::xac_tick(s, input(0.7f, -0.5f, 10), ports);
   CHECK_EQ(ports.xac.back().x, 0.7f);
+}
+
+// ---- self-calibration (D27) -------------------------------------------------
+
+namespace {
+
+// Ticks an uncalibrated mouse state with the raw reading at (raw_x, raw_y) for
+// `ticks` polls of 10 ms from `start_ms`. Returns the time after the last.
+int hold_uncalibrated(oc::MouseState &s, FakePorts &ports, int start_ms, int ticks, float raw_x,
+                      float raw_y) {
+  int ms = start_ms;
+  for (int i = 0; i < ticks; ++i, ms += 10) {
+    oc::mouse_tick(s, uncalibrated(input(0.0f, 0.0f, ms, false, raw_x, raw_y)), ports);
+  }
+  return ms;
+}
+
+// A usable calibration centered on (0, 0) with `reach` degrees on every side.
+void calibrate_state(oc::CommonState &c, float reach, float noise = 0.1f) {
+  c.center = {};
+  c.center.noise_radius = noise;
+  c.range.min_x = -reach;
+  c.range.max_x = reach;
+  c.range.min_y = -reach;
+  c.range.max_y = reach;
+  c.range.usable_radius = reach;
+}
+
+} // namespace
+
+TEST(control_self_calibration_finds_the_center_of_a_still_stick) {
+  FakePorts ports;
+  oc::MouseState s = fresh_mouse();
+  const int window = Cal::AutoCalibrator::Config{}.center_window;
+  hold_uncalibrated(s, ports, 10, window - 1, 3.0f, -2.0f);
+  CHECK_EQ(ports.count("auto_calibrated"), 0);
+  hold_uncalibrated(s, ports, 10 * window, 1, 3.0f, -2.0f);
+  CHECK_EQ(ports.count("auto_calibrated"), 1);
+  CHECK_NEAR(s.common.center.effective_center_x(), 3.0f, 1e-5);
+  CHECK_NEAR(s.common.center.effective_center_y(), -2.0f, 1e-5);
+  const float reach = Cal::AutoCalibrator::Config{}.default_range;
+  CHECK_NEAR(s.common.range.max_x, reach, 0.0);
+  CHECK_NEAR(s.common.range.min_y, -reach, 0.0);
+  CHECK_NEAR(ports.last_range.usable_radius, reach, 0.0);
+  // Every report during the search was neutral.
+  for (const auto &m : ports.mouse) {
+    CHECK_EQ(m.dx, 0);
+    CHECK_EQ(m.dy, 0);
+  }
+}
+
+TEST(control_self_calibration_keeps_the_live_manual_offset) {
+  FakePorts ports;
+  ports.live_offset_x = 0.5f;
+  oc::MouseState s = fresh_mouse();
+  hold_uncalibrated(s, ports, 10, Cal::AutoCalibrator::Config{}.center_window, 3.0f, 0.0f);
+  CHECK_EQ(ports.count("auto_calibrated"), 1);
+  // The rest position becomes the effective center; the trim is kept.
+  CHECK_NEAR(s.common.center.manual_offset_x, 0.5f, 0.0);
+  CHECK_NEAR(s.common.center.effective_center_x(), 3.0f, 1e-5);
+}
+
+TEST(control_self_calibration_waits_while_the_stick_moves) {
+  FakePorts ports;
+  oc::MouseState s = fresh_mouse();
+  // Swinging 4 degrees either way, never still for a whole window.
+  for (int ms = 10; ms <= 3000; ms += 10) {
+    const float x = (ms / 10) % 2 ? 4.0f : -4.0f;
+    oc::mouse_tick(s, uncalibrated(input(0.0f, 0.0f, ms, false, x, 0.0f)), ports);
+  }
+  CHECK_EQ(ports.count("auto_calibrated"), 0);
+}
+
+TEST(control_self_calibration_restarts_after_a_failed_read) {
+  FakePorts ports;
+  oc::MouseState s = fresh_mouse();
+  const int window = Cal::AutoCalibrator::Config{}.center_window;
+  int ms = hold_uncalibrated(s, ports, 10, window - 1, 1.0f, 1.0f);
+  oc::StepInput bad = uncalibrated(failed_read(0.0f, 0.0f, ms, 1.0f, 1.0f));
+  oc::mouse_tick(s, bad, ports);
+  ms = hold_uncalibrated(s, ports, ms + 10, window - 1, 1.0f, 1.0f);
+  CHECK_EQ(ports.count("auto_calibrated"), 0); // the window started again
+  hold_uncalibrated(s, ports, ms, 1, 1.0f, 1.0f);
+  CHECK_EQ(ports.count("auto_calibrated"), 1);
+}
+
+TEST(control_self_calibration_does_not_run_during_a_firmware_update) {
+  FakePorts ports;
+  oc::MouseState s = fresh_mouse();
+  for (int ms = 10; ms <= 2000; ms += 10) {
+    oc::mouse_tick(s, held(uncalibrated(input(0.0f, 0.0f, ms, false, 1.0f, 1.0f))), ports);
+  }
+  CHECK_EQ(ports.count("auto_calibrated"), 0);
+}
+
+TEST(control_xac_self_calibration_finds_the_center_too) {
+  FakePorts ports;
+  oc::XacState s;
+  for (int i = 0; i < Cal::AutoCalibrator::Config{}.center_window; ++i) {
+    oc::xac_tick(s, uncalibrated(input(0.0f, 0.0f, 5 * i, false, -1.5f, 2.5f)), ports);
+  }
+  CHECK_EQ(ports.count("auto_calibrated"), 1);
+  CHECK_NEAR(s.common.center.effective_center_x(), -1.5f, 1e-5);
+  CHECK_EQ(ports.xac.back().x, 0.0f);
+}
+
+TEST(control_self_calibration_grows_a_side_and_saves_after_rest) {
+  FakePorts ports;
+  oc::MouseState s = fresh_mouse();
+  calibrate_state(s.common, 8.0f);
+  // Pushed right to 12 degrees (three polls, so the median filter passes it).
+  for (int ms = 10; ms <= 30; ms += 10) {
+    oc::mouse_tick(s, input(1.0f, 0.0f, ms, false, 12.0f, 0.0f), ports);
+  }
+  CHECK(ports.count("apply_drift") >= 1);
+  CHECK_NEAR(s.common.range.max_x, 12.0f, 1e-5);
+  CHECK_NEAR(s.common.range.min_x, -8.0f, 0.0); // other sides untouched
+  CHECK_NEAR(s.common.range.max_y, 8.0f, 0.0);
+  CHECK_NEAR(ports.last_range.max_x, 12.0f, 1e-5);
+  CHECK_EQ(ports.count("save"), 0); // not while moving
+
+  // Released: saved once after the rest period, not before.
+  const auto rest = Cal::AutoCalibrator::Config{}.save_after_rest;
+  const int rest_ms = static_cast<int>(rest.count());
+  for (int ms = 40; ms < 40 + rest_ms; ms += 10) {
+    oc::mouse_tick(s, input(0.0f, 0.0f, ms), ports);
+  }
+  CHECK_EQ(ports.count("save"), 0);
+  for (int ms = 40 + rest_ms; ms <= 1000 + rest_ms; ms += 10) {
+    oc::mouse_tick(s, input(0.0f, 0.0f, ms), ports);
+  }
+  CHECK_EQ(ports.count("save"), 1);
+}
+
+TEST(control_self_calibration_shrinks_a_side_the_stick_falls_short_of) {
+  FakePorts ports;
+  oc::MouseState s = fresh_mouse();
+  calibrate_state(s.common, 8.0f);
+  int ms = 0;
+  // Pushed left to only 5 degrees and back, as often as it takes.
+  for (int push = 0; push < Cal::AutoCalibrator::Config{}.shrink_after_pushes; ++push) {
+    for (int i = 0; i < 3; ++i) {
+      oc::mouse_tick(s, input(-0.6f, 0.0f, ms += 10, false, -5.0f, 0.0f), ports);
+    }
+    for (int i = 0; i < 3; ++i) {
+      oc::mouse_tick(s, input(0.0f, 0.0f, ms += 10), ports);
+    }
+  }
+  CHECK_NEAR(s.common.range.min_x, -5.0f, 1e-5);
+  CHECK_NEAR(s.common.range.max_x, 8.0f, 0.0);     // other sides untouched
+  CHECK_NEAR(ports.last_range.min_x, -5.0f, 1e-5); // the joystick has it
+  CHECK(s.common.autocal.dirty());
+}
+
+TEST(control_xac_self_calibration_grows_a_side) {
+  FakePorts ports;
+  oc::XacState s;
+  calibrate_state(s.common, 8.0f);
+  for (int ms = 5; ms <= 15; ms += 5) {
+    oc::xac_tick(s, input(0.0f, -1.0f, ms, false, 0.0f, -10.0f), ports);
+  }
+  CHECK_NEAR(s.common.range.min_y, -10.0f, 1e-5);
+  CHECK(ports.count("apply_drift") >= 1);
+}
+
+TEST(control_a_sweep_resets_self_calibration_learning) {
+  FakePorts ports;
+  oc::MouseState s = fresh_mouse();
+  calibrate_state(s.common, 8.0f);
+  for (int ms = 10; ms <= 30; ms += 10) {
+    oc::mouse_tick(s, input(1.0f, 0.0f, ms, false, 12.0f, 0.0f), ports);
+  }
+  CHECK(s.common.autocal.dirty());
+  oc::CommonState swept;
+  calibrate_state(swept, 8.0f);
+  ports.sweep_center = swept.center;
+  ports.sweep_range = swept.range;
+  oc::mouse_tick(s, input(0.0f, 0.0f, 40, /*recal=*/true), ports);
+  // The sweep's range replaces what was learned, and it saved itself.
+  CHECK_NEAR(s.common.range.max_x, 8.0f, 0.0);
+  CHECK(!s.common.autocal.dirty());
 }
 
 TEST(recalibration_gate_refuses_a_second_request_until_the_sweep_finishes) {

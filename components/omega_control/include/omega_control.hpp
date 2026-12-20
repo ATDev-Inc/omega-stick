@@ -26,6 +26,7 @@ using CenterResult = espp::OmegaCalibration::CenterResult;
 using RangeResult = espp::OmegaCalibration::RangeResult;
 using DeviceSettings = espp::OmegaCalibration::DeviceSettings;
 using DriftCompensator = espp::OmegaCalibration::DriftCompensator;
+using AutoCalibrator = espp::OmegaCalibration::AutoCalibrator;
 using SensorFaultMonitor = espp::OmegaCalibration::SensorFaultMonitor;
 
 // Sensor-fault thresholds (D21 in docs/decisions.md) are counted in ticks, and
@@ -181,9 +182,11 @@ struct StepInput {
   /// D22 rule 1: a firmware update is in flight (or a reboot is pending), so
   /// the output stays neutral. Takes priority over a recalibration request.
   bool output_hold{false};
-  /// D26: there is no usable calibration, so the output stays neutral as for
-  /// output_hold. Unlike output_hold it lets a recalibration request through:
-  /// a successful sweep is what ends it (the caller clears the flag).
+  /// D26/D27: there is no usable calibration, so the output stays neutral as
+  /// for output_hold. Unlike output_hold it lets a recalibration request
+  /// through. Self-calibration ends it as soon as the stick has been still
+  /// for a moment (Ports::auto_calibrated()), or a successful sweep does; the
+  /// caller clears the flag either way.
   bool needs_calibration{false};
   DeviceSettings settings;
 };
@@ -211,8 +214,10 @@ struct StepOutput {
   MouseReport mouse;
   XacReport xac;
   bool run_recalibration{false}; ///< Caller must run the sweep, see *_tick().
-  bool drift_applied{false};     ///< center was nudged; push it into the joystick.
-  bool save_calibration{false};  ///< Persist the drift-corrected calibration.
+  /// The center was nudged (drift) or a side's reach grew (self-calibration);
+  /// push the calibration into the joystick.
+  bool drift_applied{false};
+  bool save_calibration{false}; ///< Persist the drift-corrected or learned calibration.
 };
 
 struct CommonState {
@@ -220,6 +225,7 @@ struct CommonState {
   RangeResult range;
   DriftCompensator drift;
   int drift_nudge_count{0};
+  AutoCalibrator autocal; ///< Self-calibration (D27): center at boot, reach as used.
   SensorFaultMonitor sensor;
   bool sensor_was_faulted{false};
   /// Consecutive good reads since the last failed one, and whether
@@ -303,6 +309,21 @@ inline void drift_step(CommonState &common, const StepInput &in, float mapped_ma
     if (common.drift_nudge_count % SAVE_EVERY_N_NUDGES == 0) {
       out.save_calibration = true;
     }
+  }
+}
+
+// Shared by both engines, after drift_step: self-calibration grows a side's
+// reach when the stick goes past it (D27), and asks for a save once the stick
+// has rested afterwards. A failed read repeats the previous sample, so it
+// teaches nothing.
+inline void learn_step(CommonState &common, const StepInput &in, float mapped_magnitude,
+                       StepOutput &out) {
+  if (in.stick.read_ok &&
+      common.autocal.learn(in.stick.raw_x, in.stick.raw_y, common.center, common.range)) {
+    out.drift_applied = true;
+  }
+  if (common.autocal.should_save(mapped_magnitude, in.now)) {
+    out.save_calibration = true;
   }
 }
 
@@ -539,6 +560,7 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
   }
 
   detail::drift_step(s.common, in, cur_mag, out);
+  detail::learn_step(s.common, in, cur_mag, out);
   return out;
 }
 
@@ -558,6 +580,7 @@ inline StepOutput xac_step(XacState &s, const StepInput &in) {
   out.xac.y = in.stick.y;
 
   detail::drift_step(s.common, in, std::hypot(in.stick.x, in.stick.y), out);
+  detail::learn_step(s.common, in, std::hypot(in.stick.x, in.stick.y), out);
   return out;
 }
 
@@ -575,6 +598,8 @@ inline void on_recalibration_done(CommonState &common, MouseState *mouse,
     common.range = new_range;
   }
   common.drift.reset();
+  // The sweep saved its own result; learning continues from it.
+  common.autocal.reset();
   if (mouse) {
     detail::reset_gesture(*mouse, post_sweep.x, post_sweep.y, now);
   }
@@ -592,9 +617,15 @@ struct Ports {
   /// new_center/new_range; on success they hold the finalised new results
   /// (the adapter takes the live manual offset from the store).
   virtual bool run_sweep(CenterResult &new_center, RangeResult &new_range) = 0;
-  /// Persists the store to flash (drift-corrected calibration).
+  /// Persists the store to flash (drift-corrected or learned calibration).
   virtual void save_to_flash() = 0;
-  /// Pushes a drift-nudged calibration into the store and the live joystick.
+  /// Self-calibration found the center of a stick that had no usable
+  /// calibration (D27): put `center`/`range` into the store and the live
+  /// joystick, save them, and clear the needs-calibration hold. As for
+  /// apply_drift(), the adapter writes the store's center (with its live
+  /// manual offset) back into `center`.
+  virtual void auto_calibrated(CenterResult &center, const RangeResult &range) = 0;
+  /// Pushes a drift-nudged or reach-grown calibration into the store and the live joystick.
   /// The store keeps its own live manual offset (the console may have changed
   /// it since this copy was taken), so the adapter writes the store's center
   /// back into `center`.
@@ -648,6 +679,27 @@ inline FaultEdge sensor_fault_update(CommonState &common, const StepInput &in, P
   return edge;
 }
 
+// While a stick with no usable calibration is held neutral (D26), looks for
+// its center from the raw readings (D27). Not during a firmware update hold.
+// A failed read or a sensor fault restarts the search, so the window is
+// always consecutive good readings. Once found, the calibration goes through
+// the ports, which save it and end the hold.
+inline void seek_center_step(CommonState &common, const StepInput &in, const FaultEdge &fault,
+                             Ports &ports) {
+  if (in.output_hold || !in.needs_calibration) {
+    return;
+  }
+  if (fault.faulted || !in.stick.read_ok) {
+    common.autocal.reset();
+    return;
+  }
+  ports.refresh_manual_offset(common.center);
+  if (common.autocal.seek_center(in.stick.raw_x, in.stick.raw_y, common.center, common.range)) {
+    common.drift.reset();
+    ports.auto_calibrated(common.center, common.range);
+  }
+}
+
 } // namespace detail
 
 inline void mouse_tick(MouseState &s, const StepInput &in, Ports &ports) {
@@ -657,8 +709,9 @@ inline void mouse_tick(MouseState &s, const StepInput &in, Ports &ports) {
     // recovery so releasing the hold does not see a delta against a reading
     // from before it. The sensor monitor keeps running; during an update a
     // pending recalibration waits (the caller only consumes it when not
-    // holding).
-    detail::sensor_fault_update(s.common, in, ports);
+    // holding). Without a calibration, self-calibration looks for the center.
+    const auto fault = detail::sensor_fault_update(s.common, in, ports);
+    detail::seek_center_step(s.common, in, fault, ports);
     detail::reset_gesture(s, in.stick.x, in.stick.y, in.now);
     ports.send_mouse(MouseReport{});
     return;
@@ -703,8 +756,9 @@ inline void mouse_tick(MouseState &s, const StepInput &in, Ports &ports) {
 inline void xac_tick(XacState &s, const StepInput &in, Ports &ports) {
   if (holds_output(in)) {
     // See mouse_tick: neutral report every tick while a firmware update runs
-    // or there is no usable calibration.
-    detail::sensor_fault_update(s.common, in, ports);
+    // or there is no usable calibration, which self-calibration looks for.
+    const auto fault = detail::sensor_fault_update(s.common, in, ports);
+    detail::seek_center_step(s.common, in, fault, ports);
     ports.send_xac(XacReport{});
     return;
   }

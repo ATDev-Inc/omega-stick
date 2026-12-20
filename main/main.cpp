@@ -239,6 +239,17 @@ struct EspPorts : espp::omega_control::Ports {
     }
   }
 
+  void auto_calibrated(espp::OmegaCalibration::CenterResult &center,
+                       const espp::OmegaCalibration::RangeResult &range) override {
+    // D27: same store/joystick update as a drift nudge, then saved at once so
+    // the next boot starts calibrated, and the D26 hold ends.
+    apply_drift(center, range);
+    save_to_flash();
+    if (needs_calibration.exchange(false)) {
+      printf("Self-calibration found the center; output resumes.\n");
+    }
+  }
+
   void apply_drift(espp::OmegaCalibration::CenterResult &center,
                    const espp::OmegaCalibration::RangeResult &range) override {
     // Keeps the store (and console) in sync without reverting a manual
@@ -716,10 +727,12 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
 
   // D26: without a usable calibration the stick boots quiet. USB, the console
   // and the control loop all start, but the output is held neutral (the
-  // needs_calibration hold, see omega_control::holds_output()) until a
-  // START_CALIBRATION from the console succeeds. No sweep runs at boot: its
-  // prompts only reach a serial log, and a sweep of a stick nobody moved saved
-  // a calibration that turned resting noise into cursor movement.
+  // needs_calibration hold, see omega_control::holds_output()) until the
+  // stick calibrates itself (D27: it finds its center once left still for a
+  // moment, then learns its reach as it is used) or a START_CALIBRATION from
+  // the console succeeds. No sweep runs at boot: its prompts only reach a
+  // serial log, and a sweep of a stick nobody moved saved a calibration that
+  // turned resting noise into cursor movement.
   if (espp::OmegaCalibration::load(center, range, calibration_path, cal_ec)) {
     printf("\nLoaded existing calibration.");
   } else {
@@ -737,8 +750,8 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
       espp::OmegaCalibration::set_manual_offset(center, MANUAL_OFFSET_X, MANUAL_OFFSET_Y);
     }
     printf("\nNo usable calibration (%s).\n", cal_ec.message().c_str());
-    printf("Output is held neutral until a calibration succeeds: connect the calibration "
-           "console and use \"Re-run calibration\".\n");
+    printf("Output is held neutral until the stick has been left still for a moment "
+           "(self-calibration) or a console calibration succeeds.\n");
   }
 
   // Keep the store's cached copy in sync with whatever we just loaded/ran,
