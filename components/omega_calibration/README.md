@@ -15,12 +15,19 @@ Omega Stick.
 
 Both files are plain `key=value` text, one pair per line, and stay separate on
 purpose (see D11 in [docs/decisions.md](../../docs/decisions.md)). Each starts
-with `schema=1`, written on every save, which is
-`OmegaCalibration::SCHEMA_VERSION`. A file without the key is schema 1, so every
-file written before the key existed still loads. A file whose schema is higher
-than the firmware knows fails to load with `Error::unsupported_schema`, and
-`OmegaStore` then falls back as it does for a corrupt file: it runs
-calibration, or uses the default settings. Adding a key under the same schema
+with a `schema=N` key, written on every save: `schema=2` for the calibration
+file (`OmegaCalibration::CALIBRATION_SCHEMA_VERSION`) and `schema=1` for the
+settings file (`SETTINGS_SCHEMA_VERSION`). A file without the key is schema 1.
+A file whose schema is higher than the firmware knows fails to load with
+`Error::unsupported_schema`, and `OmegaStore` then falls back as it does for a
+corrupt file: the stick waits for a calibration, or uses the default settings.
+
+Calibration schema 2 stores positions as tilt angles in degrees
+(`OmegaCalibration::tilt_angles()`: `atan2(Bx, |Bz|)` and `atan2(By, |Bz|)`)
+instead of raw mT. A schema 1 calibration file cannot be converted, because it
+does not record the Z field, so it fails to load with `Error::outdated_schema`
+and the stick waits for a calibration from the console, as a new board does
+(D26). The settings file is unchanged and still loads. Adding a key under the same schema
 does not change the number; only a change that old firmware cannot read does (a
 MAJOR bump, see [docs/firmware-updates.md](../../docs/firmware-updates.md#firmware-versioning)).
 

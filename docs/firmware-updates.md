@@ -540,13 +540,17 @@ repo root (currently `0.1.0`). It is bumped by hand in the PR that warrants it:
 - **MINOR:** a new user-visible feature (OTA, revert).
 - **PATCH:** fixes only.
 
-Both saved files carry a `schema=N` key (currently 1). A schema bump that old
+Both saved files carry a `schema=N` key (currently 2 for the calibration file,
+1 for the settings file). A schema bump that old
 firmware cannot read is a MAJOR bump, because rolling back would leave the older
 firmware unable to load the user's calibration or settings (it falls back to
 booting with no calibration, output held neutral, or to default settings). A
 key added under the same schema is not: older
-firmware ignores keys it does not know. Migration code is written when the
-first schema bump happens.
+firmware ignores keys it does not know. The first bump, calibration schema 2
+(positions as tilt angles instead of raw mT), has no migration: the old file
+lacks the Z field needed to convert it, so newer firmware refuses it
+(`Error::outdated_schema`) and the stick needs one calibration from the
+console. Rolling back to older firmware refuses a schema 2 file the same way.
 
 The top-level [CMakeLists.txt](../CMakeLists.txt) reads it and sets `PROJECT_VER`
 before `project()`. What a build embeds and reports:

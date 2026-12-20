@@ -76,7 +76,7 @@ drift of the center, and these faults:
 | `ok` | Normal |
 | `no_response` | Every I2C transaction fails (sensor unplugged) |
 | `stuck_counter` | Readings succeed but the conversion counter stops advancing (the result registers freeze with it, as a stalled conversion engine would leave them) |
-| `weak_magnet` | The field the stick produces drops to 15 % of normal; the resting offset stays |
+| `weak_magnet` | The magnet's field (X, Y and Z) drops to 15 % of normal; the resting offset stays. The firmware reads tilt angles, so most of the travel remains |
 
 ## WebSocket protocol
 

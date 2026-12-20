@@ -455,7 +455,7 @@ public:
       ec.clear();
 
       return write_file_atomically(path, ec, [&](std::ostream &out) {
-        out << "schema=" << SCHEMA_VERSION << "\n";
+        out << "schema=" << SETTINGS_SCHEMA_VERSION << "\n";
         if (settings.manual_center_deadzone) {
           out << "manual_center_deadzone=" << *settings.manual_center_deadzone << "\n";
         }
@@ -508,7 +508,7 @@ public:
         }
         values[key] = value;
       }
-      if (!check_schema(values, ec)) {
+      if (!check_schema(values, SETTINGS_SCHEMA_VERSION, SETTINGS_SCHEMA_VERSION, ec)) {
         return false;
       }
 
@@ -586,34 +586,74 @@ public:
     file_write_failed,
     file_parse_failed,
     file_missing_field,
-    unsupported_schema, ///< file written by newer firmware (schema above SCHEMA_VERSION)
+    unsupported_schema, ///< file written by newer firmware (schema above what this one reads)
     /// usable radius below MIN_USABLE_TO_NOISE_RATIO x center noise radius (check_usable())
     calibration_unusable,
+    /// calibration file from older firmware, in raw mT rather than tilt angles
+    /// (schema below CALIBRATION_SCHEMA_VERSION); it cannot be converted
+    outdated_schema,
   };
 
-  /// Schema version written to both persisted files as `schema=N` and the
+  /// Schema versions written to the persisted files as `schema=N`, each the
   /// highest one this firmware can read. A file without the key is schema 1
-  /// (every file written before the key existed). Bumping this is a MAJOR
+  /// (every file written before the key existed). Bumping one is a MAJOR
   /// firmware bump if older firmware cannot read the result (PER-3).
-  static constexpr int SCHEMA_VERSION = 1;
+  ///
+  /// Calibration schema 2: positions are tilt angles in degrees (tilt_angles()),
+  /// not raw mT. Schema 1 files are refused with Error::outdated_schema: they
+  /// do not record the Z field, so they cannot be converted.
+  static constexpr int CALIBRATION_SCHEMA_VERSION = 2;
+  static constexpr int SETTINGS_SCHEMA_VERSION = 1;
 
-  /// Checks the optional `schema` value parsed from a file. Returns false
-  /// with ec set when it is malformed or newer than SCHEMA_VERSION.
-  static bool check_schema(const std::unordered_map<std::string, float> &values,
-                           std::error_code &ec) {
+  /// Checks the optional `schema` value parsed from a file against the
+  /// versions this firmware reads, oldest to newest. Returns false with ec set
+  /// when it is malformed, older than `oldest` or newer than `newest`.
+  static bool check_schema(const std::unordered_map<std::string, float> &values, int oldest,
+                           int newest, std::error_code &ec) {
     const auto it = values.find("schema");
-    if (it == values.end()) {
-      return true; // schema 1
-    }
-    const float v = it->second;
+    const float v = it == values.end() ? 1.0f : it->second; // no key: schema 1
     if (!std::isfinite(v) || v < 1.0f || v != std::floor(v)) {
       ec = make_error_code(Error::file_parse_failed);
       return false;
     }
-    if (v > static_cast<float>(SCHEMA_VERSION)) {
+    if (v > static_cast<float>(newest)) {
       ec = make_error_code(Error::unsupported_schema);
       return false;
     }
+    if (v < static_cast<float>(oldest)) {
+      ec = make_error_code(Error::outdated_schema);
+      return false;
+    }
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // Tilt angle input
+  // --------------------------------------------------------------------------
+
+  /// Smallest |Bz| (mT) tilt_angles() accepts. Below it the field's direction
+  /// is lost in sensor noise (or the magnet is missing), so the reading is
+  /// refused like a failed read instead of turning noise into large angles.
+  static constexpr float MIN_TILT_FIELD_Z_MT = 2.0f;
+
+  /// Converts a TMAG5273 field reading (mT) into the stick position the rest
+  /// of the firmware works in: the tilt of the field at the sensor, per axis,
+  /// in degrees, atan2(Bx, |Bz|) and atan2(By, |Bz|). A stronger or weaker
+  /// magnet, or a different sensor gain, scales Bx, By and Bz together and
+  /// leaves these angles unchanged, which raw Bx/By are not. |Bz| makes the
+  /// magnet's polarity irrelevant. Returns false, leaving x_deg/y_deg
+  /// untouched, when a value is not finite or |Bz| < MIN_TILT_FIELD_Z_MT.
+  static bool tilt_angles(float bx, float by, float bz, float &x_deg, float &y_deg) {
+    if (!std::isfinite(bx) || !std::isfinite(by) || !std::isfinite(bz)) {
+      return false;
+    }
+    const float z = std::abs(bz);
+    if (z < MIN_TILT_FIELD_Z_MT) {
+      return false;
+    }
+    constexpr float kDegPerRad = 57.29577951308232f;
+    x_deg = std::atan2(bx, z) * kDegPerRad;
+    y_deg = std::atan2(by, z) * kDegPerRad;
     return true;
   }
 
@@ -643,6 +683,9 @@ public:
         case Error::calibration_unusable:
           return "calibration unusable: the swept range is too small for the resting noise "
                  "(was the stick moved to its edges?)";
+        case Error::outdated_schema:
+          return "calibration was saved by older firmware in different units; "
+                 "the stick needs calibrating again";
         default:
           return "unknown error";
         }
@@ -1424,7 +1467,7 @@ public:
     ec.clear();
 
     return write_file_atomically(path, ec, [&](std::ostream &out) {
-      out << "schema=" << SCHEMA_VERSION << "\n";
+      out << "schema=" << CALIBRATION_SCHEMA_VERSION << "\n";
       out << "center_x=" << center.center_x << "\n";
       out << "center_y=" << center.center_y << "\n";
       out << "center_noise_radius=" << center.noise_radius << "\n";
@@ -1482,7 +1525,7 @@ public:
       }
       values[key] = value;
     }
-    if (!check_schema(values, ec)) {
+    if (!check_schema(values, CALIBRATION_SCHEMA_VERSION, CALIBRATION_SCHEMA_VERSION, ec)) {
       return false;
     }
 

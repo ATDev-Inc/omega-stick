@@ -207,9 +207,9 @@ struct SimPorts : espp::omega_control::Ports {
               auto magnetic = tmag.read_magnetic(read_ec);
               if (read_ec)
                 return false;
-              *x = magnetic.x;
-              *y = magnetic.y;
-              return true;
+              // Calibrate in the same units the control loop reads: tilt angles.
+              return espp::OmegaCalibration::tilt_angles(magnetic.x, magnetic.y, magnetic.z, *x,
+                                                         *y);
             },
         // sim: prompts also go to the page, and the sweep's sleeps advance simulated time.
         .message = [this](const std::string &text) { host.calibration_prompt(text); },
@@ -553,8 +553,8 @@ std::string boot(Host &host, int reset_reason) {
   const bool xac_selection = store.settings().input_mode == espp::OmegaStore::InputMode::XAC;
   host.live.mode = xac_selection ? 1 : 0;
   host.console_text(format(
-      "CALIBRATION RESULTS: center %.4f, %.4f mT; usable radius %.4f mT; mode %s", center.center_x,
-      center.center_y, range.usable_radius, xac_selection ? "XAC" : "MOUSE"));
+      "CALIBRATION RESULTS: center %.4f, %.4f deg; usable radius %.4f deg; mode %s",
+      center.center_x, center.center_y, range.usable_radius, xac_selection ? "XAC" : "MOUSE"));
 
   // ==========================================================================
   // Joystick and polling loop (the mouse and XAC branches of main.cpp, merged)
@@ -566,14 +566,12 @@ std::string boot(Host &host, int reset_reason) {
       [&tmag, &sensor_read_ok, &sensor_conversion_count](float *x, float *y) {
         std::error_code read_ec;
         auto magnetic = tmag.read_magnetic(read_ec);
-        sensor_read_ok = !read_ec;
         sensor_conversion_count = magnetic.conversion_count;
-        if (read_ec) {
-          return false;
-        }
-        *x = magnetic.x;
-        *y = magnetic.y;
-        return true;
+        // The position is the field's tilt angle; a field too weak to give
+        // one counts as a failed read, so the fault monitor holds neutral.
+        sensor_read_ok = !read_ec && espp::OmegaCalibration::tilt_angles(magnetic.x, magnetic.y,
+                                                                         magnetic.z, *x, *y);
+        return sensor_read_ok;
       }));
   live_joystick = &js;
 
