@@ -181,9 +181,9 @@ struct EspPorts : espp::omega_control::Ports {
               auto magnetic = tmag.read_magnetic(read_ec);
               if (read_ec)
                 return false;
-              *x = magnetic.x;
-              *y = magnetic.y;
-              return true;
+              // Calibrate in the same units the control loop reads: tilt angles.
+              return espp::OmegaCalibration::tilt_angles(magnetic.x, magnetic.y, magnetic.z, *x,
+                                                         *y);
             },
         .message = [](const std::string &text) { printf("%s\n", text.c_str()); },
         // CALIBRATION_PROGRESS to both links (refusals are dropped quietly),
@@ -236,6 +236,17 @@ struct EspPorts : espp::omega_control::Ports {
     if (!store.save_to_flash(save_ec)) {
       printf("WARNING: Failed to persist drift-corrected calibration: %s\n",
              save_ec.message().c_str());
+    }
+  }
+
+  void auto_calibrated(espp::OmegaCalibration::CenterResult &center,
+                       const espp::OmegaCalibration::RangeResult &range) override {
+    // D27: same store/joystick update as a drift nudge, and the D26 hold
+    // ends. The control core saves it next (save_to_flash()), unless this
+    // image is still pending verification (StepInput::defer_saves).
+    apply_drift(center, range);
+    if (needs_calibration.exchange(false)) {
+      printf("Self-calibration found the center; output resumes.\n");
     }
   }
 
@@ -716,10 +727,12 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
 
   // D26: without a usable calibration the stick boots quiet. USB, the console
   // and the control loop all start, but the output is held neutral (the
-  // needs_calibration hold, see omega_control::holds_output()) until a
-  // START_CALIBRATION from the console succeeds. No sweep runs at boot: its
-  // prompts only reach a serial log, and a sweep of a stick nobody moved saved
-  // a calibration that turned resting noise into cursor movement.
+  // needs_calibration hold, see omega_control::holds_output()) until the
+  // stick calibrates itself (D27: it finds its center once left still for a
+  // moment, then learns its reach as it is used) or a START_CALIBRATION from
+  // the console succeeds. No sweep runs at boot: its prompts only reach a
+  // serial log, and a sweep of a stick nobody moved saved a calibration that
+  // turned resting noise into cursor movement.
   if (espp::OmegaCalibration::load(center, range, calibration_path, cal_ec)) {
     printf("\nLoaded existing calibration.");
   } else {
@@ -729,14 +742,16 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
       // Nothing usable was read. Start from zero with the manual per-axis trim
       // (see MANUAL_OFFSET_X/Y above), which the console calibration keeps and
       // then persists. A saved but unusable calibration keeps its own offset
-      // instead: it might have been adjusted from the console since.
+      // instead: it might have been adjusted from the console since. A file
+      // from older firmware (Error::outdated_schema) is in mT, not tilt
+      // angles, so nothing in it, the offset included, is kept.
       center = {};
       range = {};
       espp::OmegaCalibration::set_manual_offset(center, MANUAL_OFFSET_X, MANUAL_OFFSET_Y);
     }
     printf("\nNo usable calibration (%s).\n", cal_ec.message().c_str());
-    printf("Output is held neutral until a calibration succeeds: connect the calibration "
-           "console and use \"Re-run calibration\".\n");
+    printf("Output is held neutral until the stick has been left still for a moment "
+           "(self-calibration) or a console calibration succeeds.\n");
   }
 
   // Keep the store's cached copy in sync with whatever we just loaded/ran,
@@ -998,14 +1013,12 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
         [&tmag, &sensor_read_ok, &sensor_conversion_count](float *x, float *y) {
           std::error_code read_ec;
           auto magnetic = tmag.read_magnetic(read_ec);
-          sensor_read_ok = !read_ec;
           sensor_conversion_count = magnetic.conversion_count;
-          if (read_ec) {
-            return false;
-          }
-          *x = magnetic.x;
-          *y = magnetic.y;
-          return true;
+          // The position is the field's tilt angle; a field too weak to give
+          // one counts as a failed read, so the fault monitor holds neutral.
+          sensor_read_ok = !read_ec && espp::OmegaCalibration::tilt_angles(magnetic.x, magnetic.y,
+                                                                           magnetic.z, *x, *y);
+          return sensor_read_ok;
         }));
     live_joystick = &js; // let on_calibration_changed re-apply live edits
 
@@ -1026,6 +1039,9 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
     while (true) {
 #if CONFIG_OMEGA_STICK_OTA
       run_health_check(fw_health, output_holds);
+      const bool defer_saves = fw_health.awaiting_confirmation();
+#else
+      constexpr bool defer_saves = false;
 #endif
       // Cheap when idle: a try_lock and a timestamp compare per service.
       calibration_vendor.expire_stale_update(OTA_IDLE_TIMEOUT);
@@ -1045,6 +1061,7 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
                   .recalibration_requested = recal,
                   .output_hold = hold,
                   .needs_calibration = needs_calibration.load(),
+                  .defer_saves = defer_saves,
                   .settings = store.settings()},
                  ports);
       if (recal) {
@@ -1209,17 +1226,13 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
           std::error_code read_ec;
 
           auto magnetic = tmag.read_magnetic(read_ec);
-          sensor_read_ok = !read_ec;
           sensor_conversion_count = magnetic.conversion_count;
 
-          if (read_ec) {
-            return false;
-          }
-
-          *x = magnetic.x;
-          *y = magnetic.y;
-
-          return true;
+          // The position is the field's tilt angle; a field too weak to give
+          // one counts as a failed read, so the fault monitor holds neutral.
+          sensor_read_ok = !read_ec && espp::OmegaCalibration::tilt_angles(magnetic.x, magnetic.y,
+                                                                           magnetic.z, *x, *y);
+          return sensor_read_ok;
         }));
     live_joystick = &js;
 
@@ -1242,6 +1255,9 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
     while (true) {
 #if CONFIG_OMEGA_STICK_OTA
       run_health_check(fw_health, output_holds);
+      const bool defer_saves = fw_health.awaiting_confirmation();
+#else
+      constexpr bool defer_saves = false;
 #endif
       // Cheap when idle: a try_lock and a timestamp compare per service.
       calibration_vendor.expire_stale_update(OTA_IDLE_TIMEOUT);
@@ -1261,6 +1277,7 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
                 .recalibration_requested = recal,
                 .output_hold = hold,
                 .needs_calibration = needs_calibration.load(),
+                .defer_saves = defer_saves,
                 .settings = store.settings()},
                ports);
       if (recal) {

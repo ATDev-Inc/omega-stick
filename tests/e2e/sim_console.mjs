@@ -119,8 +119,12 @@ async function main() {
 
   // ---- a. connect, hello, panel, the needs-calibration notice, calibrate from the console ----
   // A fresh board boots quiet (D26): the console shows the notice, and "Re-run
-  // calibration" with the calibrate pattern playing calibrates it.
-  sim = spawn(simPath, ["--fresh", "--data", path.join(tmp, "simdata"), "--port", String(port), "--speed", speed], { stdio: ["ignore", "pipe", "pipe"] });
+  // calibration" with the calibrate pattern playing calibrates it. A resting
+  // stick would calibrate itself within half a second (D27), before the page
+  // connects, so the board boots with the stick circling.
+  const bootScript = path.join(tmp, "boot_moving.json");
+  fs.writeFileSync(bootScript, JSON.stringify({ version: 1, name: "stick moving from boot", steps: [{ at_ms: 0, pattern: "circle" }] }));
+  sim = spawn(simPath, ["--fresh", "--data", path.join(tmp, "simdata"), "--port", String(port), "--speed", speed, "--script", bootScript], { stdio: ["ignore", "pipe", "pipe"] });
   sim.stdout.on("data", (d) => { simOut += d; });
   sim.stderr.on("data", (d) => { simOut += d; });
   let simExit = null;

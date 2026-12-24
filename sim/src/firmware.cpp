@@ -207,9 +207,9 @@ struct SimPorts : espp::omega_control::Ports {
               auto magnetic = tmag.read_magnetic(read_ec);
               if (read_ec)
                 return false;
-              *x = magnetic.x;
-              *y = magnetic.y;
-              return true;
+              // Calibrate in the same units the control loop reads: tilt angles.
+              return espp::OmegaCalibration::tilt_angles(magnetic.x, magnetic.y, magnetic.z, *x,
+                                                         *y);
             },
         // sim: prompts also go to the page, and the sweep's sleeps advance simulated time.
         .message = [this](const std::string &text) { host.calibration_prompt(text); },
@@ -260,6 +260,19 @@ struct SimPorts : espp::omega_control::Ports {
       host.console_text("WARNING: Failed to persist drift-corrected calibration: " +
                         save_ec.message());
     }
+  }
+
+  void auto_calibrated(espp::OmegaCalibration::CenterResult &center,
+                       const espp::OmegaCalibration::RangeResult &range) override {
+    // As main.cpp: the control core saves it next, unless saves are deferred.
+    apply_drift(center, range);
+    if (needs_calibration.exchange(false)) {
+      host.console_text("Self-calibration found the center; output resumes.");
+    }
+    // sim: telemetry for the scenarios' calibrated / center_max checks.
+    host.live.center_x = center.center_x;
+    host.live.center_y = center.center_y;
+    host.live.have_calibration = true;
   }
 
   void apply_drift(espp::OmegaCalibration::CenterResult &center,
@@ -487,8 +500,9 @@ std::string boot(Host &host, int reset_reason) {
   espp::OmegaCalibration::RangeResult range;
   std::error_code cal_ec;
 
-  // D26, as in main.cpp: without a usable calibration the board boots quiet and
-  // waits for a calibration from the console. No sweep runs at boot.
+  // D26/D27, as in main.cpp: without a usable calibration the board boots quiet
+  // until it calibrates itself (still for a moment) or the console calibrates
+  // it. No sweep runs at boot.
   if (espp::OmegaCalibration::load(center, range, calibration_path, cal_ec)) {
     host.console_text("Loaded existing calibration.");
   } else {
@@ -500,8 +514,8 @@ std::string boot(Host &host, int reset_reason) {
       espp::OmegaCalibration::set_manual_offset(center, MANUAL_OFFSET_X, MANUAL_OFFSET_Y);
     }
     host.console_text(format("No usable calibration (%s).", cal_ec.message().c_str()));
-    host.console_text("Output is held neutral until a calibration succeeds: connect the "
-                      "calibration console and use \"Re-run calibration\".");
+    host.console_text("Output is held neutral until the stick has been left still for a "
+                      "moment (self-calibration) or a console calibration succeeds.");
   }
 
   store.set_calibration(center, range);
@@ -552,8 +566,8 @@ std::string boot(Host &host, int reset_reason) {
   const bool xac_selection = store.settings().input_mode == espp::OmegaStore::InputMode::XAC;
   host.live.mode = xac_selection ? 1 : 0;
   host.console_text(format(
-      "CALIBRATION RESULTS: center %.4f, %.4f mT; usable radius %.4f mT; mode %s", center.center_x,
-      center.center_y, range.usable_radius, xac_selection ? "XAC" : "MOUSE"));
+      "CALIBRATION RESULTS: center %.4f, %.4f deg; usable radius %.4f deg; mode %s",
+      center.center_x, center.center_y, range.usable_radius, xac_selection ? "XAC" : "MOUSE"));
 
   // ==========================================================================
   // Joystick and polling loop (the mouse and XAC branches of main.cpp, merged)
@@ -565,14 +579,12 @@ std::string boot(Host &host, int reset_reason) {
       [&tmag, &sensor_read_ok, &sensor_conversion_count](float *x, float *y) {
         std::error_code read_ec;
         auto magnetic = tmag.read_magnetic(read_ec);
-        sensor_read_ok = !read_ec;
         sensor_conversion_count = magnetic.conversion_count;
-        if (read_ec) {
-          return false;
-        }
-        *x = magnetic.x;
-        *y = magnetic.y;
-        return true;
+        // The position is the field's tilt angle; a field too weak to give
+        // one counts as a failed read, so the fault monitor holds neutral.
+        sensor_read_ok = !read_ec && espp::OmegaCalibration::tilt_angles(magnetic.x, magnetic.y,
+                                                                         magnetic.z, *x, *y);
+        return sensor_read_ok;
       }));
   live_joystick = &js;
 
@@ -672,6 +684,8 @@ std::string boot(Host &host, int reset_reason) {
                                                .recalibration_requested = recal,
                                                .output_hold = hold,
                                                .needs_calibration = needs_calibration.load(),
+                                               .defer_saves =
+                                                   fw_health && fw_health->awaiting_confirmation(),
                                                .settings = store.settings()};
     if (xac_selection) {
       xac_tick(xac_state, input, ports);

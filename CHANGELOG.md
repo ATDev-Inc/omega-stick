@@ -11,6 +11,22 @@ what each part of the number means and how a release is cut.
 
 ### Added
 
+- **The stick calibrates itself.** You no longer have to run a calibration. A
+  new stick, or one whose saved calibration cannot be used, finds its center
+  by itself once you let go of it and it has been still for about two
+  seconds, and then learns how far you can reach in each direction as you
+  use it: the first time you push further than before, that direction
+  adjusts so your full reach gives full speed. The first push in each
+  direction after it finds its center runs fast until it has learned your
+  reach. If a direction ends up slow (a hard push or the stick slipping in
+  its socket counted as reach), it speeds back up after three ordinary
+  pushes that way. What it learns is saved when the stick has
+  rested for a few seconds, and not while a firmware update is still waiting
+  to be confirmed, so going back to the earlier firmware keeps your old
+  calibration. A calibration you run from the console stays exactly as you
+  left it: the stick only learns on a calibration it found itself.
+  ([#165](https://github.com/ATDev-Inc/omega-stick/pull/165))
+
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the
   page opens again with no internet, so you can still connect the stick and
@@ -53,6 +69,15 @@ what each part of the number means and how a release is cut.
 
 ### Changed
 
+- **The stick now reads the tilt of the magnet's field, not its raw
+  strength.** Position comes from the angle of the field at the sensor, so a
+  stronger or weaker magnet, or a sensor with slightly different gain, no
+  longer changes how far the stick has to move. A calibration saved by older
+  firmware is in different units and cannot be converted, so after updating
+  the stick holds still until you let go of it and it calibrates itself again
+  (see "The stick calibrates itself" above). Your other settings (deadzones,
+  nudge clicks, input mode) are kept. Going back to older firmware needs a
+  calibration from the console.
 - **The joystick cap now screws on.** The cap could shift and fall off the
   joystick while in use. The joystick and topper models now have a screw
   thread; print both new parts together to get it. The holders and sockets

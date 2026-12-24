@@ -46,12 +46,29 @@ TEST(calibration_round_trips_through_file) {
   CHECK(range.sector_max_radius.empty()); // diagnostic only, not persisted
 }
 
+// D27: a self-found reach keeps learning after a restart; a sweep's does not.
+TEST(calibration_round_trips_whether_it_was_self_found) {
+  TempDir dir("cal_self");
+  const auto path = dir.file("omega_calibration.cfg");
+  for (const bool self_found : {true, false}) {
+    auto range = support::sample_range();
+    range.self_calibrated = self_found;
+    std::error_code ec;
+    CHECK(OmegaCalibration::save(support::sample_center(), range, path, ec));
+    OmegaCalibration::CenterResult center;
+    OmegaCalibration::RangeResult loaded;
+    loaded.self_calibrated = !self_found;
+    CHECK(OmegaCalibration::load(center, loaded, path, ec));
+    CHECK_EQ(loaded.self_calibrated, self_found);
+  }
+}
+
 TEST(calibration_load_rejects_missing_required_field) {
   TempDir dir("cal_missing");
   const auto path = dir.file("omega_calibration.cfg");
   {
     std::ofstream out(path);
-    out << "center_x=1\ncenter_y=2\ncenter_deadzone=0.1\nrange_min_x=-1\nrange_max_x=1\n";
+    out << "schema=2\ncenter_x=1\ncenter_y=2\ncenter_deadzone=0.1\nrange_min_x=-1\nrange_max_x=1\n";
     // range_min_y / range_max_y / range_deadzone missing
   }
   OmegaCalibration::CenterResult center;
@@ -122,7 +139,7 @@ TEST(calibration_load_derives_a_missing_usable_radius_from_the_bounds) {
   const auto path = dir.file("omega_calibration.cfg");
   {
     std::ofstream out(path);
-    out << "center_x=1\ncenter_y=2\ncenter_noise_radius=0.1\ncenter_deadzone=0.1\n"
+    out << "schema=2\ncenter_x=1\ncenter_y=2\ncenter_noise_radius=0.1\ncenter_deadzone=0.1\n"
            "range_min_x=-4\nrange_max_x=5\nrange_min_y=-6\nrange_max_y=7\nrange_deadzone=0.05\n";
   }
   OmegaCalibration::CenterResult center;
@@ -132,7 +149,7 @@ TEST(calibration_load_derives_a_missing_usable_radius_from_the_bounds) {
   CHECK_NEAR(range.usable_radius, 4.0f, 1e-6); // the weakest axis extreme
   {
     std::ofstream out(path); // the same bounds against noise 2: 4 < 3 x 2
-    out << "center_x=1\ncenter_y=2\ncenter_noise_radius=2\ncenter_deadzone=0.1\n"
+    out << "schema=2\ncenter_x=1\ncenter_y=2\ncenter_noise_radius=2\ncenter_deadzone=0.1\n"
            "range_min_x=-4\nrange_max_x=5\nrange_min_y=-6\nrange_max_y=7\nrange_deadzone=0.05\n";
   }
   CHECK(!OmegaCalibration::load(center, range, path, ec));
@@ -367,35 +384,67 @@ TEST(save_writes_schema_key_to_both_files) {
   CHECK(OmegaCalibration::save(support::sample_center(), support::sample_range(),
                                dir.file("omega_calibration.cfg"), ec));
   CHECK(OmegaCalibration::DeviceSettings::save({}, dir.file("omega_settings.cfg"), ec));
-  CHECK(read_all(dir.file("omega_calibration.cfg")).find("schema=1\n") != std::string::npos);
+  // Calibration schema 2 holds tilt angles; the settings file is unchanged.
+  CHECK(read_all(dir.file("omega_calibration.cfg")).find("schema=2\n") != std::string::npos);
   CHECK(read_all(dir.file("omega_settings.cfg")).find("schema=1\n") != std::string::npos);
 }
 
-TEST(calibration_without_schema_key_loads_as_schema_1) {
+// Files from before tilt angles hold raw mT, and without the Z field they
+// cannot be converted: they are refused rather than read as degrees.
+TEST(calibration_without_schema_key_is_outdated) {
   TempDir dir("schema_cal_none");
   const auto path = dir.file("omega_calibration.cfg");
   { std::ofstream(path) << kCalibrationBody; }
   std::error_code ec;
-  CHECK(load_calibration(path, ec));
-  CHECK(!ec);
+  CHECK(!load_calibration(path, ec));
+  CHECK(support::is_error(ec, OmegaCalibration::Error::outdated_schema));
 }
 
-TEST(calibration_with_schema_1_loads) {
+TEST(calibration_with_schema_1_is_outdated) {
   TempDir dir("schema_cal_1");
   const auto path = dir.file("omega_calibration.cfg");
   { std::ofstream(path) << "schema=1\n" << kCalibrationBody; }
   std::error_code ec;
-  CHECK(load_calibration(path, ec));
-  CHECK(!ec);
+  CHECK(!load_calibration(path, ec));
+  CHECK(support::is_error(ec, OmegaCalibration::Error::outdated_schema));
+  CHECK(std::filesystem::exists(path)); // left in place, like an unusable file
 }
 
-TEST(calibration_with_newer_schema_is_rejected) {
+TEST(calibration_with_schema_2_loads) {
   TempDir dir("schema_cal_2");
   const auto path = dir.file("omega_calibration.cfg");
   { std::ofstream(path) << "schema=2\n" << kCalibrationBody; }
   std::error_code ec;
+  CHECK(load_calibration(path, ec));
+  CHECK(!ec);
+  // Without range_self_calibrated it reads as a sweep's reach, which does not
+  // learn: the safe side for a file written before the key existed.
+  OmegaCalibration::CenterResult center;
+  OmegaCalibration::RangeResult range;
+  range.self_calibrated = true;
+  CHECK(OmegaCalibration::load(center, range, path, ec));
+  CHECK(!range.self_calibrated);
+}
+
+TEST(calibration_with_newer_schema_is_rejected) {
+  TempDir dir("schema_cal_3");
+  const auto path = dir.file("omega_calibration.cfg");
+  { std::ofstream(path) << "schema=3\n" << kCalibrationBody; }
+  std::error_code ec;
   CHECK(!load_calibration(path, ec));
   CHECK(support::is_error(ec, OmegaCalibration::Error::unsupported_schema));
+}
+
+TEST(store_starts_uncalibrated_from_an_outdated_calibration) {
+  TempDir dir("schema_store_old");
+  const auto cal = dir.file("omega_calibration.cfg");
+  const auto set = dir.file("omega_settings.cfg");
+  { std::ofstream(cal) << "schema=1\n" << kCalibrationBody; }
+  { std::ofstream(set) << "schema=1\ninput_mode=1\n"; }
+  espp::OmegaStore store({.calibration_path = cal, .settings_path = set});
+  // The settings still load; the mT center does not.
+  CHECK(store.settings().input_mode == OmegaCalibration::InputMode::XAC);
+  CHECK_NEAR(store.center().center_x, OmegaCalibration::CenterResult{}.center_x, 1e-9);
 }
 
 TEST(calibration_with_malformed_schema_is_rejected) {
@@ -441,7 +490,7 @@ TEST(store_falls_back_to_defaults_on_newer_schema) {
   TempDir dir("schema_store");
   const auto cal = dir.file("omega_calibration.cfg");
   const auto set = dir.file("omega_settings.cfg");
-  { std::ofstream(cal) << "schema=2\n" << kCalibrationBody; }
+  { std::ofstream(cal) << "schema=3\n" << kCalibrationBody; }
   { std::ofstream(set) << "schema=2\ninput_mode=1\nnudge_hold_time_ms=250\n"; }
   espp::OmegaStore store({.calibration_path = cal, .settings_path = set});
   CHECK(store.settings().input_mode == OmegaCalibration::InputMode::MOUSE);

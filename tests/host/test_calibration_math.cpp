@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
+#include <random>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -187,9 +189,583 @@ TEST(error_category_messages) {
   CHECK_EQ(msg(E::file_missing_field), std::string("file is missing a required field"));
   CHECK_EQ(msg(E::unsupported_schema),
            std::string("file was written by newer firmware (unsupported schema)"));
+  CHECK_EQ(msg(E::outdated_schema),
+           std::string("calibration was saved by older firmware in different units; "
+                       "the stick needs calibrating again"));
   CHECK_EQ(msg(static_cast<E>(99)), std::string("unknown error"));
   CHECK_EQ(std::string(Cal::make_error_code(E::read_failure).category().name()),
            std::string("OmegaCalibration"));
+}
+
+// ---- tilt_angles -----------------------------------------------------------
+
+TEST(tilt_angles_are_the_field_direction_in_degrees) {
+  float x = 0, y = 0;
+  CHECK(Cal::tilt_angles(0.0f, 0.0f, 50.0f, x, y));
+  CHECK_NEAR(x, 0.0f, 1e-6);
+  CHECK_NEAR(y, 0.0f, 1e-6);
+  CHECK(Cal::tilt_angles(50.0f, -50.0f, 50.0f, x, y)); // 45 degrees each way
+  CHECK_NEAR(x, 45.0f, 1e-4);
+  CHECK_NEAR(y, -45.0f, 1e-4);
+  CHECK(Cal::tilt_angles(10.0f, 0.0f, 10.0f * std::sqrt(3.0f), x, y));
+  CHECK_NEAR(x, 30.0f, 1e-4);
+}
+
+// The reason for tilt angles: a stronger or weaker magnet (or sensor gain)
+// scales every field component together and leaves the position unchanged.
+TEST(tilt_angles_do_not_depend_on_field_strength) {
+  float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+  CHECK(Cal::tilt_angles(12.0f, -7.0f, 60.0f, x1, y1));
+  CHECK(Cal::tilt_angles(12.0f * 2.5f, -7.0f * 2.5f, 60.0f * 2.5f, x2, y2));
+  CHECK_NEAR(x1, x2, 1e-4);
+  CHECK_NEAR(y1, y2, 1e-4);
+  CHECK(Cal::tilt_angles(12.0f * 0.2f, -7.0f * 0.2f, 60.0f * 0.2f, x2, y2));
+  CHECK_NEAR(x1, x2, 1e-4);
+  CHECK_NEAR(y1, y2, 1e-4);
+}
+
+TEST(tilt_angles_ignore_the_magnet_polarity) {
+  float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+  CHECK(Cal::tilt_angles(12.0f, -7.0f, 60.0f, x1, y1));
+  CHECK(Cal::tilt_angles(12.0f, -7.0f, -60.0f, x2, y2));
+  CHECK_NEAR(x1, x2, 1e-6);
+  CHECK_NEAR(y1, y2, 1e-6);
+}
+
+// A field too weak along Z has no reliable direction (or the magnet is gone):
+// refused like a failed read, and the outputs are left alone.
+TEST(tilt_angles_refuse_a_weak_z_field_and_non_finite_values) {
+  float x = 123.0f, y = 456.0f;
+  const float weak = Cal::MIN_TILT_FIELD_Z_MT * 0.9f;
+  CHECK(!Cal::tilt_angles(30.0f, 30.0f, weak, x, y));
+  CHECK(!Cal::tilt_angles(30.0f, 30.0f, -weak, x, y));
+  CHECK(!Cal::tilt_angles(0.0f, 0.0f, 0.0f, x, y));
+  CHECK(!Cal::tilt_angles(std::nanf(""), 0.0f, 50.0f, x, y));
+  CHECK(!Cal::tilt_angles(0.0f, std::numeric_limits<float>::infinity(), 50.0f, x, y));
+  CHECK(!Cal::tilt_angles(0.0f, 0.0f, std::numeric_limits<float>::infinity(), x, y));
+  CHECK_NEAR(x, 123.0f, 0.0);
+  CHECK_NEAR(y, 456.0f, 0.0);
+  CHECK(Cal::tilt_angles(0.0f, 0.0f, Cal::MIN_TILT_FIELD_Z_MT, x, y)); // the limit itself is fine
+}
+
+// ---- AutoCalibrator (self-calibration, D27) --------------------------------
+
+namespace {
+
+// Feeds `n` readings at (x, y) to seek_center(), with a +/-`jitter` wobble on
+// x. Returns whether the last one found the center.
+bool feed_still(Cal::AutoCalibrator &a, Cal::CenterResult &c, Cal::RangeResult &r, int n, float x,
+                float y, float jitter = 0.0f) {
+  bool found = false;
+  for (int i = 0; i < n; ++i) {
+    found = a.seek_center(x + ((i % 2) ? jitter : -jitter), y, c, r);
+  }
+  return found;
+}
+
+// Learns from three identical readings (so the median filter passes them).
+bool learn3(Cal::AutoCalibrator &a, float x, float y, Cal::CenterResult &c, Cal::RangeResult &r) {
+  bool grew = false;
+  for (int i = 0; i < 3; ++i) {
+    grew = a.learn(x, y, c, r) || grew;
+  }
+  return grew;
+}
+
+// One push out to (x, y) and back to the center; true if the reach changed.
+bool push(Cal::AutoCalibrator &a, float x, float y, Cal::CenterResult &c, Cal::RangeResult &r) {
+  const bool out = learn3(a, x, y, c, r);
+  return learn3(a, 0.0f, 0.0f, c, r) || out;
+}
+
+// A usable self-found calibration (which learns) centered on (0, 0).
+void usable(Cal::CenterResult &c, Cal::RangeResult &r, float reach, float noise = 0.1f) {
+  c = {};
+  c.noise_radius = noise;
+  r = {};
+  r.min_x = -reach;
+  r.max_x = reach;
+  r.min_y = -reach;
+  r.max_y = reach;
+  r.usable_radius = reach;
+  r.self_calibrated = true;
+}
+
+// An AutoCalibrator that shrinks after 3 short pushes (the default, spelled
+// out so the tests of shrinking do not depend on it).
+Cal::AutoCalibrator shrinking() {
+  Cal::AutoCalibrator::Config cfg;
+  cfg.shrink_after_pushes = 3;
+  return Cal::AutoCalibrator(cfg);
+}
+
+// Deterministic Gaussian sensor noise, the same on every standard library
+// (std::normal_distribution is not): Box-Muller over std::mt19937.
+struct Gauss {
+  std::mt19937 rng;
+  explicit Gauss(std::uint32_t seed)
+      : rng(seed) {}
+  float operator()(float sigma) {
+    const double u1 = (static_cast<double>(rng()) + 1.0) / 4294967297.0;
+    const double u2 = static_cast<double>(rng()) / 4294967296.0;
+    return static_cast<float>(sigma * std::sqrt(-2.0 * std::log(u1)) *
+                              std::cos(2.0 * 3.14159265358979323846 * u2));
+  }
+};
+
+} // namespace
+
+TEST(autocal_seek_center_takes_the_mean_and_spread_of_a_still_window) {
+  Cal::AutoCalibrator a;
+  const auto cfg = a.config();
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  CHECK(!feed_still(a, c, r, cfg.center_window - 1, 3.0f, -2.0f, 0.03f));
+  CHECK_NEAR(c.center_x, 0.0f, 0.0); // untouched until found
+  CHECK(feed_still(a, c, r, 1, 3.0f, -2.0f, 0.03f));
+  // The mean of a +/-0.03 wobble is the rest position, and the spread is the
+  // noise radius (quiet enough for the default reach).
+  CHECK_NEAR(c.center_x, 3.0f, 0.002);
+  CHECK_NEAR(c.center_y, -2.0f, 1e-5);
+  CHECK_NEAR(c.noise_radius, 0.03f, 0.002);
+  CHECK_NEAR(r.max_x, cfg.default_range, 0.0);
+  CHECK_NEAR(r.min_x, -cfg.default_range, 0.0);
+  CHECK_NEAR(r.max_y, cfg.default_range, 0.0);
+  CHECK_NEAR(r.min_y, -cfg.default_range, 0.0);
+  CHECK_NEAR(r.usable_radius, cfg.default_range, 0.0);
+  CHECK_NEAR(r.deadzone, cfg.range_deadzone, 0.0);
+  // The same center deadzone a sweep would derive from that noise and reach.
+  CHECK_NEAR(c.deadzone, c.noise_radius * Cal::CENTER_MARGIN / cfg.default_range, 1e-6);
+  std::error_code ec;
+  CHECK(Cal::check_usable(c, r, ec));
+}
+
+TEST(autocal_seek_center_starts_a_noisy_sensor_above_its_noise_floor) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  // A +/-0.8 wobble is still (under still_radius) but too noisy for the tiny
+  // default reach: the start is raised to twice the usable floor.
+  CHECK(feed_still(a, c, r, a.config().center_window, 0.0f, 0.0f, 0.8f));
+  CHECK(a.config().default_range < 2.0f * Cal::MIN_USABLE_TO_NOISE_RATIO * c.noise_radius);
+  CHECK_NEAR(r.max_x, 2.0f * Cal::MIN_USABLE_TO_NOISE_RATIO * c.noise_radius, 1e-5);
+  CHECK_NEAR(r.min_y, -2.0f * Cal::MIN_USABLE_TO_NOISE_RATIO * c.noise_radius, 1e-5);
+  std::error_code ec;
+  CHECK(Cal::check_usable(c, r, ec));
+}
+
+TEST(autocal_first_push_grows_the_tiny_default_to_the_users_reach) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  CHECK(feed_still(a, c, r, a.config().center_window, 0.0f, 0.0f, 0.02f));
+  CHECK_NEAR(r.max_x, a.config().default_range, 0.0);
+  // A full push at 5 degrees, reached gradually.
+  for (float x = 0.5f; x <= 5.0f; x += 0.5f) {
+    learn3(a, x, 0.0f, c, r);
+  }
+  learn3(a, 0.0f, 0.0f, c, r);
+  CHECK_NEAR(r.max_x, 5.0f, 1e-5);
+}
+
+// A bench stick whose console calibration measured a full throw of about 1
+// degree (-0.95 to +1.11 on X, -1.18 to +1.17 on Y, noise radius 0.022) kept
+// the old 2 degree default on every side: no push could pass it, so nothing
+// grew and the cursor stayed slow. The default must start below that throw
+// so the first push each way finds the stick's own reach.
+TEST(autocal_learns_a_one_degree_throw_from_the_first_pushes) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  CHECK(feed_still(a, c, r, a.config().center_window, -6.2f, 0.9f, 0.01f));
+  CHECK(r.max_x < 0.95f);
+  struct Push {
+    float x, y;
+  };
+  const Push pushes[] = {{1.105f, 0.0f}, {-0.950f, 0.0f}, {0.0f, 1.167f}, {0.0f, -1.183f}};
+  for (const Push &p : pushes) {
+    for (int step = 1; step <= 10; ++step) { // pushed out gradually
+      const float f = 0.1f * static_cast<float>(step);
+      learn3(a, -6.2f + f * p.x, 0.9f + f * p.y, c, r);
+    }
+    learn3(a, -6.2f, 0.9f, c, r);
+  }
+  CHECK_NEAR(r.max_x, 1.105f, 1e-3);
+  CHECK_NEAR(r.min_x, -0.950f, 1e-3);
+  CHECK_NEAR(r.max_y, 1.167f, 1e-3);
+  CHECK_NEAR(r.min_y, -1.183f, 1e-3);
+}
+
+TEST(autocal_seek_center_keeps_the_manual_offset) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  c.manual_offset_x = 0.5f;
+  c.manual_offset_y = -0.25f;
+  Cal::RangeResult r;
+  CHECK(feed_still(a, c, r, a.config().center_window, 3.0f, 1.0f));
+  CHECK_NEAR(c.manual_offset_x, 0.5f, 0.0);
+  CHECK_NEAR(c.effective_center_x(), 3.0f, 1e-5);
+  CHECK_NEAR(c.effective_center_y(), 1.0f, 1e-5);
+}
+
+TEST(autocal_seek_center_rejects_a_window_with_movement) {
+  Cal::AutoCalibrator a;
+  const auto cfg = a.config();
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  // One reading beyond still_radius spoils the whole window...
+  CHECK(!feed_still(a, c, r, cfg.center_window - 1, 0.0f, 0.0f));
+  CHECK(!a.seek_center(cfg.still_radius * 1.5f + 0.1f, 0.0f, c, r));
+  // ...and a wobble wider than still_radius never settles.
+  CHECK(!feed_still(a, c, r, 3 * cfg.center_window, 0.0f, 0.0f, cfg.still_radius * 1.2f));
+  // A new still window is accepted.
+  CHECK(feed_still(a, c, r, cfg.center_window, 0.0f, 0.0f));
+}
+
+// The review's reproducers (PR #165): a slow push and a held stick used to
+// pass the 0.5 s, 1 degree stillness test and become the center.
+
+TEST(autocal_seek_center_rejects_a_slow_push_on_the_mouse_loop) {
+  Cal::AutoCalibrator a; // the 2 s mouse window
+  Gauss noise(1);
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  // 4 degrees a second, read every 10 ms, for 6 s (out to 24 degrees).
+  bool found = false;
+  for (int i = 0; i < 600 && !found; ++i) {
+    found = a.seek_center(0.04f * static_cast<float>(i) + noise(0.02f), noise(0.02f), c, r);
+  }
+  CHECK(!found);
+}
+
+TEST(autocal_seek_center_rejects_a_slow_push_on_the_xac_loop) {
+  Cal::AutoCalibrator::Config cfg;
+  cfg.center_window = 400; // 2 s on the 5 ms XAC loop, as omega_control sets it
+  Cal::AutoCalibrator a(cfg);
+  Gauss noise(2);
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  // 8 degrees a second, read every 5 ms, for 3 s.
+  bool found = false;
+  for (int i = 0; i < 600 && !found; ++i) {
+    found = a.seek_center(noise(0.02f), -0.04f * static_cast<float>(i) + noise(0.02f), c, r);
+  }
+  CHECK(!found);
+}
+
+TEST(autocal_seek_center_rejects_a_stick_held_off_center_by_a_hand) {
+  Cal::AutoCalibrator a;
+  Gauss noise(3);
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  // Held at 3 degrees for 10 s: a hand sways a little (0.2 degrees at 1 Hz
+  // here), far more than the sensor's noise between two readings.
+  bool found = false;
+  for (int i = 0; i < 1000 && !found; ++i) {
+    const float t = 0.01f * static_cast<float>(i);
+    found =
+        a.seek_center(3.0f + 0.2f * std::sin(2.0f * kPi * t) + noise(0.02f), noise(0.02f), c, r);
+  }
+  CHECK(!found);
+}
+
+TEST(autocal_seek_center_finds_a_noisy_rest_within_a_window_and_a_quarter) {
+  Cal::AutoCalibrator a;
+  const int window = a.config().center_window;
+  Gauss noise(4);
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  // Moving for a while, then let go at (1, -2) with Gaussian noise of 0.1
+  // degrees per axis: found at most a window and a quarter later.
+  for (int i = 0; i < 3 * window; ++i) {
+    CHECK(!a.seek_center(0.05f * static_cast<float>(i % 100), 0.0f, c, r));
+  }
+  int readings = 0;
+  bool found = false;
+  while (!found && readings < 2 * window) {
+    found = a.seek_center(1.0f + noise(0.1f), -2.0f + noise(0.1f), c, r);
+    ++readings;
+  }
+  CHECK(found);
+  CHECK(readings <= window + window / 4);
+  CHECK_NEAR(c.center_x, 1.0f, 0.05);
+  CHECK_NEAR(c.center_y, -2.0f, 0.05);
+  CHECK(r.self_calibrated);
+}
+
+TEST(autocal_still_limit_follows_the_noise_between_its_floor_and_cap) {
+  Cal::AutoCalibrator a;
+  const auto cfg = a.config();
+  CHECK_NEAR(a.still_limit(0.0f), cfg.still_floor, 0.0);
+  CHECK_NEAR(a.still_limit(0.1f), cfg.still_noise_ratio * 0.1f, 1e-6);
+  CHECK_NEAR(a.still_limit(10.0f), cfg.still_radius, 0.0);
+}
+
+TEST(autocal_seek_center_restarts_on_a_non_finite_reading) {
+  Cal::AutoCalibrator a;
+  const auto cfg = a.config();
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  CHECK(!feed_still(a, c, r, cfg.center_window - 1, 1.0f, 1.0f));
+  CHECK(!a.seek_center(std::nanf(""), 1.0f, c, r));
+  CHECK(!feed_still(a, c, r, cfg.center_window - 1, 1.0f, 1.0f));
+  CHECK(feed_still(a, c, r, 1, 1.0f, 1.0f));
+}
+
+TEST(autocal_learn_leaves_a_sweeps_reach_alone) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 8.0f);
+  r.self_calibrated = false; // what a console sweep produces
+  CHECK(!learn3(a, 12.0f, 0.0f, c, r));
+  CHECK_NEAR(r.max_x, 8.0f, 0.0);
+  Cal::AutoCalibrator s = shrinking();
+  for (int i = 0; i < 4; ++i) {
+    CHECK(!push(s, 4.0f, 0.0f, c, r));
+  }
+  CHECK_NEAR(r.max_x, 8.0f, 0.0);
+  CHECK(!a.dirty());
+  CHECK(!s.dirty());
+}
+
+// A reach that only grew left a side slow on hardware after one hard push,
+// so a self-found reach shrinks by default. (A sweep's never does: see
+// autocal_learn_leaves_a_sweeps_reach_alone.)
+TEST(autocal_a_self_found_reach_recovers_from_a_hard_push_by_default) {
+  Cal::AutoCalibrator a;
+  CHECK_EQ(a.config().shrink_after_pushes, 3);
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 4.0f);
+  CHECK(push(a, 7.0f, 0.0f, c, r)); // one hard push against the stop
+  CHECK_NEAR(r.max_x, 7.0f, 1e-5);
+  for (int i = 0; i < 3; ++i) {
+    push(a, 4.0f, 0.0f, c, r); // ordinary full pushes
+  }
+  CHECK_NEAR(r.max_x, 4.0f, 1e-5);
+}
+
+TEST(autocal_learn_grows_each_side_on_its_own) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 8.0f);
+  CHECK(learn3(a, 12.0f, 0.0f, c, r));
+  CHECK_NEAR(r.max_x, 12.0f, 1e-5);
+  CHECK_NEAR(r.min_x, -8.0f, 0.0);
+  CHECK_NEAR(r.max_y, 8.0f, 0.0);
+  CHECK_NEAR(r.min_y, -8.0f, 0.0);
+  CHECK_NEAR(r.usable_radius, 8.0f, 0.0); // still the weakest side
+  CHECK(learn3(a, -5.0f, -20.0f, c, r));  // a diagonal grows y only
+  CHECK_NEAR(r.min_y, -20.0f, 1e-5);
+  CHECK_NEAR(r.min_x, -8.0f, 0.0);
+  CHECK(a.dirty());
+}
+
+TEST(autocal_learn_measures_from_the_effective_center) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 8.0f);
+  c.center_x = 2.0f;
+  c.manual_offset_x = 1.0f; // effective center x = 3
+  CHECK(learn3(a, 13.0f, 0.0f, c, r));
+  CHECK_NEAR(r.max_x, 10.0f, 1e-5);
+}
+
+TEST(autocal_learn_ignores_small_overshoots) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 8.0f);
+  CHECK(!learn3(a, 4.0f, -3.0f, c, r)); // inside the reach
+  // Past the reach by less than growth_step of it: not worth re-applying.
+  CHECK(!learn3(a, 8.0f * (1.0f + a.config().growth_step * 0.5f), 0.0f, c, r));
+  CHECK_NEAR(r.max_x, 8.0f, 0.0);
+  CHECK_NEAR(r.min_y, -8.0f, 0.0);
+  CHECK(!a.dirty());
+}
+
+TEST(autocal_learn_shrinks_a_side_after_pushes_that_fall_short) {
+  Cal::AutoCalibrator a = shrinking();
+  const auto cfg = a.config();
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 8.0f);
+  CHECK(learn3(a, 20.0f, 0.0f, c, r)); // say the stick slipped
+  CHECK(!learn3(a, 0.0f, 0.0f, c, r));
+  CHECK_NEAR(r.max_x, 20.0f, 1e-5);
+  // Pushes that go only so far: the side holds until the last
+  // shrink_after_pushes of them have all fallen short...
+  for (int i = 0; i < cfg.shrink_after_pushes - 1; ++i) {
+    CHECK(!push(a, 11.0f + static_cast<float>(i), 0.0f, c, r));
+  }
+  CHECK_NEAR(r.max_x, 20.0f, 1e-5);
+  // ...then comes down to the furthest of them.
+  CHECK(push(a, 10.0f, 0.0f, c, r));
+  CHECK_NEAR(r.max_x, 11.0f + static_cast<float>(cfg.shrink_after_pushes - 2), 1e-5);
+  CHECK_NEAR(r.min_x, -8.0f, 0.0); // the other sides are untouched
+  CHECK_NEAR(r.max_y, 8.0f, 0.0);
+  CHECK(a.dirty());
+}
+
+TEST(autocal_learn_shrinks_a_default_reach_the_stick_cannot_reach) {
+  Cal::AutoCalibrator a = shrinking();
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 8.0f);
+  for (int i = 0; i < a.config().shrink_after_pushes; ++i) {
+    push(a, 0.0f, -5.0f, c, r);
+  }
+  CHECK_NEAR(r.min_y, -5.0f, 1e-5);
+  CHECK_NEAR(r.usable_radius, 5.0f, 1e-5);
+}
+
+TEST(autocal_learn_keeps_a_reach_that_one_recent_push_reached) {
+  Cal::AutoCalibrator a = shrinking();
+  const int n = a.config().shrink_after_pushes;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 12.0f);
+  push(a, 12.0f, 0.0f, c, r);
+  for (int i = 0; i < n - 1; ++i) {
+    CHECK(!push(a, 8.0f, 0.0f, c, r));
+  }
+  CHECK_NEAR(r.max_x, 12.0f, 0.0);
+  // Once that full push is no longer among the last n, the side shrinks.
+  CHECK(push(a, 8.0f, 0.0f, c, r));
+  CHECK_NEAR(r.max_x, 8.0f, 1e-5);
+}
+
+TEST(autocal_learn_does_not_shrink_for_small_or_diagonal_pushes) {
+  Cal::AutoCalibrator a = shrinking();
+  const int n = a.config().shrink_after_pushes;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 12.0f);
+  for (int i = 0; i < 3 * n; ++i) {
+    CHECK(!push(a, 4.0f, 0.0f, c, r));          // a fine adjustment (1/3 of the reach)
+    CHECK(!push(a, 6.0f, 6.0f, c, r));          // a full diagonal: 8.5 off center
+    CHECK(!push(a, -8.0f, -8.0f * 0.5f, c, r)); // ~27 degrees off the axis
+  }
+  CHECK_NEAR(r.max_x, 12.0f, 0.0);
+  CHECK_NEAR(r.min_x, -12.0f, 0.0);
+  CHECK_NEAR(r.max_y, 12.0f, 0.0);
+  CHECK_NEAR(r.min_y, -12.0f, 0.0);
+  CHECK(!a.dirty());
+}
+
+TEST(autocal_learn_counts_a_push_only_once_it_comes_back) {
+  Cal::AutoCalibrator a = shrinking();
+  const int n = a.config().shrink_after_pushes;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 12.0f);
+  // Held out at 8 for a long time, wobbling: still one push.
+  for (int i = 0; i < 10 * n; ++i) {
+    CHECK(!learn3(a, 8.0f + ((i % 2) ? 0.5f : -0.5f), 0.0f, c, r));
+  }
+  CHECK(!learn3(a, 0.0f, 0.0f, c, r));
+  CHECK_NEAR(r.max_x, 12.0f, 0.0);
+}
+
+TEST(autocal_learn_never_shrinks_below_the_noise_floor) {
+  Cal::AutoCalibrator a = shrinking();
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  // Noise 1: check_usable wants a reach of at least MIN_USABLE_TO_NOISE_RATIO.
+  usable(c, r, 6.0f, 1.0f);
+  const float short_push = Cal::MIN_USABLE_TO_NOISE_RATIO * 0.95f; // counts: over 0.4 x 6
+  for (int i = 0; i < a.config().shrink_after_pushes; ++i) {
+    CHECK(!push(a, short_push, 0.0f, c, r)); // the shrink would be unusable, so refused
+  }
+  CHECK_NEAR(r.max_x, 6.0f, 0.0);
+}
+
+TEST(autocal_reset_forgets_the_pushes) {
+  Cal::AutoCalibrator a = shrinking();
+  const int n = a.config().shrink_after_pushes;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 12.0f);
+  for (int i = 0; i < n - 1; ++i) {
+    push(a, 8.0f, 0.0f, c, r);
+  }
+  a.reset();
+  CHECK(!push(a, 8.0f, 0.0f, c, r));
+  CHECK_NEAR(r.max_x, 12.0f, 0.0);
+}
+
+TEST(autocal_learn_raises_the_usable_radius_and_shrinks_the_center_deadzone) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 8.0f, 0.2f);
+  Cal::finalize_center_deadzone(c, r);
+  const float before = c.deadzone;
+  learn3(a, 16.0f, 0.0f, c, r);
+  learn3(a, -16.0f, 0.0f, c, r);
+  learn3(a, 0.0f, 16.0f, c, r);
+  learn3(a, 0.0f, -16.0f, c, r);
+  CHECK_NEAR(r.usable_radius, 16.0f, 1e-5);
+  CHECK_NEAR(c.deadzone, before / 2.0f, 1e-5);
+}
+
+TEST(autocal_learn_filters_a_single_spike) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 8.0f);
+  for (int i = 0; i < 3; ++i) {
+    a.learn(1.0f, 0.0f, c, r); // fill the filter
+  }
+  CHECK(!a.learn(30.0f, 0.0f, c, r)); // one bad sample
+  CHECK(!a.learn(1.0f, 0.0f, c, r));
+  CHECK_NEAR(r.max_x, 8.0f, 0.0);
+}
+
+TEST(autocal_learn_ignores_resting_noise_and_unusable_calibrations) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  // A side whose recorded reach is tiny (here below what usable_radius says)
+  // is not stretched by noise inside the 3x noise floor.
+  usable(c, r, 8.0f, 0.5f);
+  r.max_x = 1.2f;
+  CHECK(!learn3(a, 1.4f, 0.0f, c, r)); // 1.4 <= 3 x 0.5
+  CHECK_NEAR(r.max_x, 1.2f, 0.0);
+  // No usable calibration: nothing to refine.
+  Cal::AutoCalibrator b;
+  Cal::CenterResult c0;
+  Cal::RangeResult r0;
+  CHECK(!learn3(b, 5.0f, 5.0f, c0, r0));
+  CHECK_NEAR(r0.max_x, 0.0f, 0.0);
+}
+
+TEST(autocal_should_save_after_rest_and_at_most_once_per_interval) {
+  Cal::AutoCalibrator a;
+  const auto cfg = a.config();
+  const auto t0 = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 8.0f);
+  CHECK(!a.should_save(0.0f, t0)); // nothing learned yet
+  CHECK(!a.should_save(0.0f, t0 + cfg.save_after_rest * 2));
+
+  learn3(a, 12.0f, 0.0f, c, r);
+  const auto t1 = t0 + std::chrono::minutes(5);
+  CHECK(!a.should_save(0.5f, t1)); // moving
+  CHECK(!a.should_save(0.0f, t1)); // rest starts here
+  CHECK(!a.should_save(0.0f, t1 + cfg.save_after_rest - std::chrono::milliseconds(10)));
+  CHECK(a.should_save(0.0f, t1 + cfg.save_after_rest));
+  CHECK(!a.dirty());
+
+  // Learned again soon after: waits for min_save_interval since that save.
+  const auto t2 = t1 + cfg.save_after_rest;
+  learn3(a, -12.0f, 0.0f, c, r);
+  CHECK(!a.should_save(0.0f, t2 + cfg.save_after_rest * 2));
+  CHECK(a.should_save(0.0f, t2 + cfg.min_save_interval));
 }
 
 // ---- center_calibration ----------------------------------------------------
@@ -566,6 +1142,20 @@ TEST(range_sweep_constants_are_the_documented_ones) {
   CHECK_EQ(milliseconds(Cal::RANGE_RETURN_HOLD), milliseconds(500));
   CHECK_EQ(milliseconds(Cal::RANGE_TIMEOUT), milliseconds(90000));
   CHECK_EQ(milliseconds(Cal::PROGRESS_PERIOD), milliseconds(50));
+}
+
+TEST(range_sweep_result_is_not_self_calibrated) {
+  // Run over a self-found calibration: the sweep's reach must not go on
+  // learning (D27), so the flag is cleared, not carried over.
+  Recorder rec;
+  Cal cal(
+      make_config(rec, replay(then_rest(sector_sweep_n(0.0f, 0.0f, constant_radii(32, 30.0f), 4),
+                                        0.0f, 0.0f, 1000))));
+  Cal::RangeResult range;
+  range.self_calibrated = true;
+  std::error_code ec;
+  CHECK(cal.range_calibration(center_with_noise(0.0f, 0.0f, 0.1f), range, ec));
+  CHECK(!range.self_calibrated);
 }
 
 TEST(range_sweep_ends_once_covered_and_released_but_not_before_the_minimum_samples) {

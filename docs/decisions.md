@@ -560,6 +560,10 @@ the original decision.
 
 ## D26: No usable calibration: boot quiet and calibrate from the console
 
+> **Amended by [D27](#d27-the-stick-calibrates-itself-as-it-is-used).** The
+> hold below now also ends when the stick calibrates itself, which it does once
+> it has been left still for about 2 s; the console calibration is optional.
+
 A stick without a usable calibration boots quiet. It does not run the
 interactive sweep at boot and does not halt: USB, the console service and the
 control loop all start, and the output is held neutral, through the same path
@@ -597,6 +601,127 @@ anything. The manual trim constants in `main.cpp` are applied to the empty
 calibration so the first console calibration keeps them, as the boot sweep did.
 The DIAGNOSTICS field is additive: older consoles stop after the reset list,
 and the console reads a payload without it as "not reported".
+
+## D27: The stick calibrates itself as it is used
+
+**Decision.** The user does not have to run a calibration. Self-calibration
+(`OmegaCalibration::AutoCalibrator`, driven from `omega_control`) does two
+things:
+
+- **Center, when there is no usable calibration.** While the D26 hold is in
+  effect, the control loop collects 2 s of consecutive good readings (200 on
+  the mouse loop, 400 on the XAC loop). The stick counts as left alone when no
+  reading lies further from the window's mean than 6 times the sensor's noise,
+  estimated from the steps between consecutive readings (at least 0.05 and at
+  most 1 degree of tilt). Then the mean becomes the center, the readings'
+  spread the noise radius, and every side gets a tiny default reach
+  (`default_range`, 0.25 degrees, raised to six noise radii on a noisy sensor),
+  so the first push toward each side grows it to the user's own reach. The
+  result is applied and the hold ends; it is saved at once, unless the
+  running firmware is still pending verification (below). A window that is
+  not still loses its oldest quarter and the search goes on, so the output
+  stays neutral until the stick is let go, and the center is found at most
+  2.5 s after that. A board with a usable saved calibration keeps it; drift
+  correction (CAL-5) handles small changes of its center.
+- **Reach, as the stick is used, on a self-found calibration only.** Whenever
+  a (median-of-3 filtered) reading goes more than 2 % past a side's recorded
+  reach, that side's reach grows to the reading at once. Each side learns on
+  its own (CAL-4), and a reach the noise would swamp is refused. A side also
+  shrinks: when the last 3 pushes toward it (each from leaving the center to
+  coming back) all fell short of its reach, the reach comes down to the
+  furthest of them. Only pushes within about 15 degrees of the side's axis and
+  at least 40 % of its reach count, so diagonals and small adjustments leave
+  it alone. The learned calibration is saved once the stick has rested for
+  3 s, at most once every 30 s. The calibration file records whether its
+  reach was self-found (`range_self_calibrated`), so learning carries on
+  after a restart.
+- **Nothing is saved while an update is pending.** While the running image
+  is pending verification (`FirmwareHealthCheck::awaiting_confirmation()`,
+  `StepInput::defer_saves`), the control loop saves no calibration: the
+  self-found center, learned reach and drift corrections wait until the host
+  has confirmed the image and the stick rests. If the update rolls back
+  instead, the older firmware finds its own calibration file untouched.
+
+The console sweep (`START_CALIBRATION`) stays, as an optional reset: it
+replaces the center and range, and its reach then stays as the user left it.
+Learning does not change a swept calibration.
+
+**Why.** Calibration should ask nothing of the user. A center from a still
+stick and a reach from ordinary use give the same per-side mapping the sweep
+does without a separate step. The default reach started at 8 degrees, but on
+hardware a full push did not reach it and the cursor stayed slow; a tiny
+default works for any stick's throw, since growth takes it to the user's reach
+on the first push. The default then went to 2 degrees, but a bench stick's
+console calibration measured a full throw of only about 1 degree of field tilt
+(-0.95 to +1.11 on X, -1.18 to +1.17 on Y): no push could pass 2 degrees, so
+no side grew, every side stayed at 2 and the cursor was slow, and a 0.5 manual
+center deadzone, being a fraction of the reach, covered the whole throw. Only
+sides that happened to get three qualifying pushes shrank, so the directions
+were uneven. 0.25 degrees is well below that throw and still above the noise
+floor that check_usable() enforces for that stick (noise radius 0.022 to
+0.027).
+
+The first version of this decision (PR #165, before review) took the center
+from 0.5 s within a fixed 1 degree, learned on every stick, and also shrank a
+side after three short pushes. Review showed each of those changes how the
+stick feels in ordinary use: a 4 degree per second push (mouse) or 8 degree
+per second push (XAC), and a stick held at 3 degrees, passed as still and
+became the center, saved at once; with a 4 degree reach, identical 2 degree
+pushes went from 7 counts per report to 15 on the fourth push (from 0 to 15
+with a 0.5 manual center deadzone), on a swept calibration too; a manual
+center deadzone, being a fraction of each side's reach, shrank with it; and a
+self-found calibration saved while the image was pending left a rolled-back
+v0.1.1 refusing the schema 2 file. Stillness is now judged against the
+sensor's noise over a longer window. Learning only touches a calibration the
+user did not set up themselves: a console sweep stays as swept. Saves wait
+for the update to be confirmed.
+
+Shrinking was turned off for a while after review, so the reach only grew.
+On hardware that made the cursor unbearably slow, worst with a 0.5 manual
+center deadzone: one hard push or a slip set a side's reach for good, so
+ordinary pushes reached only part of it, and espp maps the output as
+(m - deadzone) / (1 - deadzone - range deadzone), which with a 0.5 deadzone
+roughly doubles the shortfall (a push to 80 % of the reach gives 0.67, 70 %
+gives 0.44). Shrinking after 3 short pushes is back on, on self-found
+calibrations only.
+
+**Consequences and limits.**
+
+- D26 still decides what happens without a usable calibration (boot quiet,
+  output neutral), but the hold now usually ends by itself 2 to 2.5 s after
+  the stick is let go, instead of waiting for the console.
+- A stick held perfectly motionless away from its rest position (resting
+  against something, not held by a hand, which sways) cannot be told from one
+  at rest, and that position becomes its center. Drift correction only moves
+  the center inside the deadzone, so this lasts until a console calibration.
+  The center is not re-found on its own after that, because a stick that
+  settles off center after a release (#100) would then move its center with
+  every release.
+- There is no slip guard beyond the median filter: a reading past the reach for
+  more than one sample (for example the stick slipping in its socket) grows
+  that side, which then needs more travel for the same speed until 3
+  ordinary pushes toward it bring it back.
+- On a self-found calibration the speed of the same push can change without
+  the user asking: after 3 partial pushes toward a side, the reach comes down
+  to the furthest of them and the next such push is faster (with a 4 degree
+  reach and 2 degree pushes, 7 counts per report, then 15; from 0 to 15 with
+  a 0.5 manual center deadzone). A manual center deadzone, a fraction of each
+  side's reach, narrows in degrees with it. One full push brings the reach
+  back. A user who wants a reach that never changes runs the console
+  calibration.
+- The first push toward each side after the center is found runs at full
+  speed as soon as it passes the tiny default reach, until the reach catches
+  up with it; later pushes are proportional. Until that first push, a manual
+  center deadzone on that side is a fraction of the 0.25 degree default reach,
+  so it is narrower in degrees than it will be.
+- After a console calibration the stick does not learn again. A user who
+  wants self-calibration back has to clear the calibration file.
+- Only the control loop's own saves wait for confirmation. A console request
+  that saves while an update is pending (a console calibration, or
+  SAVE_TO_FLASH, which writes the calibration file along with the settings)
+  still writes a schema 2 file, which a rollback to v0.1.x refuses.
+- The stillness limits (`still_noise_ratio`, `still_floor`, `still_radius`)
+  and the window length are first guesses, to be checked on hardware.
 
 ---
 

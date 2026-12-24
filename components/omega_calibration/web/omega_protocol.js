@@ -275,7 +275,9 @@
   const CALIBRATION_NEEDED = 1;
   const CALIBRATION_NEEDED_NOTICE =
     "This stick has no usable calibration, so its output is held neutral (no cursor or gamepad " +
-    "movement) until a calibration succeeds. Use \"Re-run calibration\" below and follow the prompts.";
+    "movement) until a calibration succeeds. Let go of the stick: firmware 1.0.0 and later " +
+    "calibrates itself once the stick has been still for a moment. On older firmware, or to " +
+    "calibrate now, use \"Re-run calibration\" below and follow the prompts.";
   // The notice the page shows near the calibration controls for a decoded
   // DIAGNOSTICS reply (or null when none was read): the text, or "" for none.
   // Firmware without the field (calibrationState null) gets no notice.

@@ -136,6 +136,7 @@ public:
   explicit FirmwareHealthCheck(espp::Ota &ota)
       : ota_(ota)
       , pending_(ota.is_pending_verify())
+      , unconfirmed_(pending_)
       , start_(Clock::now())
       , last_check_(start_) {
     if (pending_) {
@@ -261,6 +262,7 @@ public:
     if (!ota_.is_pending_verify()) {
       printf("OTA: image confirmed by the host (MARK_VALID); rollback cancelled\n");
       pending_ = false;
+      unconfirmed_ = false;
       return Action::NONE;
     }
     if (now - start_ >= ROLLBACK_DEADLINE) {
@@ -280,6 +282,7 @@ public:
   void rollback_now() {
     if (!ota_.is_pending_verify()) {
       printf("OTA: image confirmed by the host (MARK_VALID) during the hold; rollback cancelled\n");
+      unconfirmed_ = false;
       return;
     }
     printf("OTA: rolling back now\n");
@@ -288,9 +291,18 @@ public:
     printf("OTA: rollback failed (%s); next reset will roll back\n", ec.message().c_str());
   }
 
+  /// True while the running image may still be rolled back: it booted
+  /// pending verification and tick() has not yet seen the host confirm it
+  /// (so up to CHECK_INTERVAL after MARK_VALID), including the hold before a
+  /// rollback and after a rollback that failed. While it is true the control
+  /// loop saves no calibration (StepInput::defer_saves): the image the
+  /// rollback returns to may not read what this one writes.
+  bool awaiting_confirmation() const { return unconfirmed_; }
+
 private:
   espp::Ota &ota_;
   bool pending_;
+  bool unconfirmed_;
   bool holding_{false};
   typename Clock::time_point hold_start_{};
   typename Clock::time_point start_;
