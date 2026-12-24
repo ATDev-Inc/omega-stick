@@ -264,8 +264,8 @@ struct SimPorts : espp::omega_control::Ports {
 
   void auto_calibrated(espp::OmegaCalibration::CenterResult &center,
                        const espp::OmegaCalibration::RangeResult &range) override {
+    // As main.cpp: the control core saves it next, unless saves are deferred.
     apply_drift(center, range);
-    save_to_flash();
     if (needs_calibration.exchange(false)) {
       host.console_text("Self-calibration found the center; output resumes.");
     }
@@ -685,6 +685,8 @@ std::string boot(Host &host, int reset_reason) {
                                                .recalibration_requested = recal,
                                                .output_hold = hold,
                                                .needs_calibration = needs_calibration.load(),
+                                               .defer_saves =
+                                                   fw_health && fw_health->awaiting_confirmation(),
                                                .settings = store.settings()};
     if (xac_selection) {
       xac_tick(xac_state, input, ports);

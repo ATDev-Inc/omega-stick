@@ -47,6 +47,20 @@ inline constexpr SensorFaultMonitor::Config XAC_SENSOR_FAULT_CONFIG{
     .recover_after_good_reads = 20,
 };
 
+// Self-calibration (D27) looks for the center over a window of consecutive
+// readings, counted in ticks like the sensor-fault thresholds above: 2 s in
+// either loop.
+inline const AutoCalibrator::Config MOUSE_AUTOCAL_CONFIG = [] {
+  AutoCalibrator::Config c;
+  c.center_window = 200;
+  return c;
+}();
+inline const AutoCalibrator::Config XAC_AUTOCAL_CONFIG = [] {
+  AutoCalibrator::Config c;
+  c.center_window = 400;
+  return c;
+}();
+
 // What GET_DIAGNOSTICS reports in its sensor_fault byte before the polling loop
 // has seen the sensor answer: the SensorFaultMonitor::Fault codes are 0 none,
 // 1 read failed, 2 stuck, and this one means "not observed yet", so the console
@@ -188,6 +202,14 @@ struct StepInput {
   /// for a moment (Ports::auto_calibrated()), or a successful sweep does; the
   /// caller clears the flag either way.
   bool needs_calibration{false};
+  /// The running firmware image is pending verification and may still be
+  /// rolled back (FirmwareHealthCheck::awaiting_confirmation()). Nothing the
+  /// control loop would save is saved meanwhile: the image the rollback
+  /// returns to may not read the calibration file this one writes (v0.1.x
+  /// refuses calibration schema 2 and would hold its output neutral). A
+  /// self-found center still ends the needs_calibration hold; it and any
+  /// learned reach are saved once the image is confirmed and the stick rests.
+  bool defer_saves{false};
   DeviceSettings settings;
 };
 
@@ -235,13 +257,15 @@ struct CommonState {
   bool sensor_observed{false};
 
   CommonState() = default;
-  explicit CommonState(const SensorFaultMonitor::Config &sensor_config)
-      : sensor(sensor_config)
+  CommonState(const SensorFaultMonitor::Config &sensor_config,
+              const AutoCalibrator::Config &autocal_config)
+      : autocal(autocal_config)
+      , sensor(sensor_config)
       , observe_after_good_reads(sensor_config.recover_after_good_reads) {}
 };
 
 struct MouseState {
-  CommonState common{MOUSE_SENSOR_FAULT_CONFIG};
+  CommonState common{MOUSE_SENSOR_FAULT_CONFIG, MOUSE_AUTOCAL_CONFIG};
   // Current nudge-click state. This persists across polling iterations so a
   // held nudge stays held. `nudge` is a direction exactly while phase is HELD.
   NudgeDirection nudge{NudgeDirection::NONE};
@@ -276,7 +300,7 @@ struct MouseState {
 };
 
 struct XacState {
-  CommonState common{XAC_SENSOR_FAULT_CONFIG};
+  CommonState common{XAC_SENSOR_FAULT_CONFIG, XAC_AUTOCAL_CONFIG};
 };
 
 // ============================================================================
@@ -313,8 +337,9 @@ inline void drift_step(CommonState &common, const StepInput &in, float mapped_ma
 }
 
 // Shared by both engines, after drift_step: self-calibration grows a side's
-// reach when the stick goes past it (D27), and asks for a save once the stick
-// has rested afterwards. A failed read repeats the previous sample, so it
+// reach when the stick goes past it (D27; only on a self-found calibration),
+// and asks for a save once the stick has rested afterwards, but not while
+// saves are deferred. A failed read repeats the previous sample, so it
 // teaches nothing.
 inline void learn_step(CommonState &common, const StepInput &in, float mapped_magnitude,
                        StepOutput &out) {
@@ -322,7 +347,7 @@ inline void learn_step(CommonState &common, const StepInput &in, float mapped_ma
       common.autocal.learn(in.stick.raw_x, in.stick.raw_y, common.center, common.range)) {
     out.drift_applied = true;
   }
-  if (common.autocal.should_save(mapped_magnitude, in.now)) {
+  if (!in.defer_saves && common.autocal.should_save(mapped_magnitude, in.now)) {
     out.save_calibration = true;
   }
 }
@@ -617,13 +642,15 @@ struct Ports {
   /// new_center/new_range; on success they hold the finalised new results
   /// (the adapter takes the live manual offset from the store).
   virtual bool run_sweep(CenterResult &new_center, RangeResult &new_range) = 0;
-  /// Persists the store to flash (drift-corrected or learned calibration).
+  /// Persists the store to flash (self-found, drift-corrected or learned
+  /// calibration). Never called while StepInput::defer_saves is set.
   virtual void save_to_flash() = 0;
   /// Self-calibration found the center of a stick that had no usable
   /// calibration (D27): put `center`/`range` into the store and the live
-  /// joystick, save them, and clear the needs-calibration hold. As for
-  /// apply_drift(), the adapter writes the store's center (with its live
-  /// manual offset) back into `center`.
+  /// joystick, and clear the needs-calibration hold. Saving is not the
+  /// adapter's job: the tick calls save_to_flash() next, unless saves are
+  /// deferred. As for apply_drift(), the adapter writes the store's center
+  /// (with its live manual offset) back into `center`.
   virtual void auto_calibrated(CenterResult &center, const RangeResult &range) = 0;
   /// Pushes a drift-nudged or reach-grown calibration into the store and the live joystick.
   /// The store keeps its own live manual offset (the console may have changed
@@ -679,11 +706,24 @@ inline FaultEdge sensor_fault_update(CommonState &common, const StepInput &in, P
   return edge;
 }
 
+// Acts on a save request (StepOutput::save_calibration, a self-found center):
+// saves now, or, while saves are deferred (a pending firmware image), keeps
+// the request for learn_step to make once they are allowed and the stick
+// rests.
+inline void save_or_defer(CommonState &common, const StepInput &in, Ports &ports) {
+  if (in.defer_saves) {
+    common.autocal.mark_dirty();
+  } else {
+    ports.save_to_flash();
+    common.autocal.mark_saved(in.now);
+  }
+}
+
 // While a stick with no usable calibration is held neutral (D26), looks for
 // its center from the raw readings (D27). Not during a firmware update hold.
 // A failed read or a sensor fault restarts the search, so the window is
 // always consecutive good readings. Once found, the calibration goes through
-// the ports, which save it and end the hold.
+// the ports, which end the hold, and is saved unless saves are deferred.
 inline void seek_center_step(CommonState &common, const StepInput &in, const FaultEdge &fault,
                              Ports &ports) {
   if (in.output_hold || !in.needs_calibration) {
@@ -697,6 +737,7 @@ inline void seek_center_step(CommonState &common, const StepInput &in, const Fau
   if (common.autocal.seek_center(in.stick.raw_x, in.stick.raw_y, common.center, common.range)) {
     common.drift.reset();
     ports.auto_calibrated(common.center, common.range);
+    save_or_defer(common, in, ports);
   }
 }
 
@@ -749,7 +790,7 @@ inline void mouse_tick(MouseState &s, const StepInput &in, Ports &ports) {
     ports.apply_drift(s.common.center, s.common.range);
   }
   if (out.save_calibration) {
-    ports.save_to_flash();
+    detail::save_or_defer(s.common, in, ports);
   }
 }
 
@@ -787,7 +828,7 @@ inline void xac_tick(XacState &s, const StepInput &in, Ports &ports) {
     ports.apply_drift(s.common.center, s.common.range);
   }
   if (out.save_calibration) {
-    ports.save_to_flash();
+    detail::save_or_defer(s.common, in, ports);
   }
 }
 

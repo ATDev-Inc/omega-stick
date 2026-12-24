@@ -139,6 +139,38 @@ TEST(health_host_confirm_is_not_undone) {
   CHECK_EQ(ota.mark_valid_calls, manual_calls);
 }
 
+// The control loop saves no calibration while this is true (decision D27,
+// rollback across the calibration schema change): from boot until the host's
+// MARK_VALID is seen, and through the deadline hold and a failed rollback.
+TEST(health_awaiting_confirmation_lasts_until_the_host_confirms) {
+  Fixture ota_fx(true);
+  auto &ota = ota_fx.ota;
+  Health health(ota);
+  CHECK(health.awaiting_confirmation());
+  FakeClock::advance(std::chrono::seconds(2));
+  health.tick();
+  CHECK(health.awaiting_confirmation());
+  std::error_code ec;
+  CHECK(ota.mark_app_valid(ec));
+  FakeClock::advance(std::chrono::seconds(2));
+  health.tick();
+  CHECK(!health.awaiting_confirmation());
+
+  Fixture never_fx(true);
+  Health never(never_fx.ota);
+  FakeClock::advance(Health::ROLLBACK_DEADLINE);
+  CHECK(never.tick() == Health::Action::HOLD_OUTPUT);
+  CHECK(never.awaiting_confirmation()); // held, about to roll back
+  FakeClock::advance(Health::ROLLBACK_HOLD);
+  CHECK(never.tick() == Health::Action::ROLL_BACK);
+  never.rollback_now();                 // the stub returns, as a failed rollback does
+  CHECK(never.awaiting_confirmation()); // still pending: the next reset rolls back
+
+  Fixture settled_fx(false);
+  Health settled(settled_fx.ota);
+  CHECK(!settled.awaiting_confirmation());
+}
+
 TEST(health_not_pending_never_touches_ota) {
   Fixture ota_fx(false);
   auto &ota = ota_fx.ota;

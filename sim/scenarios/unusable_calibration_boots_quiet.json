@@ -35,10 +35,10 @@
     { "at_ms": 46000, "stick": [-0.6, 0] },
     { "at_ms": 46100, "expect": { "neutral": true, "mouse_moved": "none" } },
     { "at_ms": 46200, "stick": [0, 0] },
-    { "at_ms": 48000, "expect": { "calibrated": true, "needs_calibration": false, "center_max": 0.05 } },
-    { "at_ms": 48500, "stick": [0, 0] },
-    { "at_ms": 49000, "stick": [0.6, 0] },
+    { "at_ms": 49500, "expect": { "calibrated": true, "needs_calibration": false, "center_max": 0.05 } },
+    { "at_ms": 50000, "stick": [0, 0] },
     { "at_ms": 50500, "stick": [0.6, 0] },
-    { "at_ms": 51000, "expect": { "mouse_moved": "right", "neutral": false } }
+    { "at_ms": 52000, "stick": [0.6, 0] },
+    { "at_ms": 52500, "expect": { "mouse_moved": "right", "neutral": false } }
   ]
 }

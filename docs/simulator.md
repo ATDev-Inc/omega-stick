@@ -240,7 +240,7 @@ sticks with no console attached.
   each; the simulator has the one WebSocket stream and one service.
 - As on the device, a board with no usable calibration runs no sweep at boot:
   it starts with its output held neutral (D26) and calibrates itself once the
-  stick has been still for half a second (D27), or when the console sends
+  stick has been still for about 2 s (D27), or when the console sends
   `START_CALIBRATION`. A script that wants the board to stay uncalibrated has
   to keep the stick moving. The sweep needs the stick to move too: play the
   `calibrate` pattern (or a script that does) while it runs, as most scenarios

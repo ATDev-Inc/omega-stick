@@ -13,15 +13,19 @@ what each part of the number means and how a release is cut.
 
 - **The stick calibrates itself.** You no longer have to run a calibration. A
   new stick, or one whose saved calibration cannot be used, finds its center
-  by itself once you let go of it for a moment, and then learns how far you
-  can reach in each direction as you use it: the first time you push further
-  than before, that direction adjusts so your full reach gives full speed.
-  The first push in each direction after it finds its center runs fast until
-  it has learned your reach. If a direction ends up slow (a hard push or the stick slipping in its
-  socket counted as reach), it speeds back up after three ordinary pushes
-  that way. What it learns is saved when the stick has rested for a few
-  seconds. "Re-run calibration" in the console still works and starts the
-  learning over, for example after remounting the stick.
+  by itself once you let go of it and it has been still for about two
+  seconds, and then learns how far you can reach in each direction as you
+  use it: the first time you push further than before, that direction
+  adjusts so your full reach gives full speed. The first push in each
+  direction after it finds its center runs fast until it has learned your
+  reach. If a direction ends up slow (a hard push or the stick slipping in
+  its socket counted as reach), it speeds back up after three ordinary
+  pushes that way. What it learns is saved when the stick has
+  rested for a few seconds, and not while a firmware update is still waiting
+  to be confirmed, so going back to the earlier firmware keeps your old
+  calibration. A calibration you run from the console stays exactly as you
+  left it: the stick only learns on a calibration it found itself.
+  ([#165](https://github.com/ATDev-Inc/omega-stick/pull/165))
 
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the

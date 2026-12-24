@@ -46,6 +46,23 @@ TEST(calibration_round_trips_through_file) {
   CHECK(range.sector_max_radius.empty()); // diagnostic only, not persisted
 }
 
+// D27: a self-found reach keeps learning after a restart; a sweep's does not.
+TEST(calibration_round_trips_whether_it_was_self_found) {
+  TempDir dir("cal_self");
+  const auto path = dir.file("omega_calibration.cfg");
+  for (const bool self_found : {true, false}) {
+    auto range = support::sample_range();
+    range.self_calibrated = self_found;
+    std::error_code ec;
+    CHECK(OmegaCalibration::save(support::sample_center(), range, path, ec));
+    OmegaCalibration::CenterResult center;
+    OmegaCalibration::RangeResult loaded;
+    loaded.self_calibrated = !self_found;
+    CHECK(OmegaCalibration::load(center, loaded, path, ec));
+    CHECK_EQ(loaded.self_calibrated, self_found);
+  }
+}
+
 TEST(calibration_load_rejects_missing_required_field) {
   TempDir dir("cal_missing");
   const auto path = dir.file("omega_calibration.cfg");
@@ -400,6 +417,13 @@ TEST(calibration_with_schema_2_loads) {
   std::error_code ec;
   CHECK(load_calibration(path, ec));
   CHECK(!ec);
+  // Without range_self_calibrated it reads as a sweep's reach, which does not
+  // learn: the safe side for a file written before the key existed.
+  OmegaCalibration::CenterResult center;
+  OmegaCalibration::RangeResult range;
+  range.self_calibrated = true;
+  CHECK(OmegaCalibration::load(center, range, path, ec));
+  CHECK(!range.self_calibrated);
 }
 
 TEST(calibration_with_newer_schema_is_rejected) {

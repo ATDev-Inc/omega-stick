@@ -549,8 +549,16 @@ key added under the same schema is not: older
 firmware ignores keys it does not know. The first bump, calibration schema 2
 (positions as tilt angles instead of raw mT), has no migration: the old file
 lacks the Z field needed to convert it, so newer firmware refuses it
-(`Error::outdated_schema`) and the stick needs one calibration from the
-console. Rolling back to older firmware refuses a schema 2 file the same way.
+(`Error::outdated_schema`) and the stick needs calibrating again, which it
+does by itself once left still (D27), or from the console. Rolling back to
+older firmware refuses a schema 2 file the same way. So that the automatic
+rollback of an unconfirmed update still finds the old file, the control loop
+saves no calibration while the running image is pending verification
+(`StepInput::defer_saves`); what it found or learned meanwhile is saved once
+the image is confirmed. A console request that saves while the image is
+pending, and a deliberate REVERT after confirmation, are not covered: the
+older firmware then finds a schema 2 file and boots with its output held
+neutral.
 
 The top-level [CMakeLists.txt](../CMakeLists.txt) reads it and sets `PROJECT_VER`
 before `project()`. What a build embeds and reports:

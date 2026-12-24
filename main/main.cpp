@@ -241,10 +241,10 @@ struct EspPorts : espp::omega_control::Ports {
 
   void auto_calibrated(espp::OmegaCalibration::CenterResult &center,
                        const espp::OmegaCalibration::RangeResult &range) override {
-    // D27: same store/joystick update as a drift nudge, then saved at once so
-    // the next boot starts calibrated, and the D26 hold ends.
+    // D27: same store/joystick update as a drift nudge, and the D26 hold
+    // ends. The control core saves it next (save_to_flash()), unless this
+    // image is still pending verification (StepInput::defer_saves).
     apply_drift(center, range);
-    save_to_flash();
     if (needs_calibration.exchange(false)) {
       printf("Self-calibration found the center; output resumes.\n");
     }
@@ -1039,6 +1039,9 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
     while (true) {
 #if CONFIG_OMEGA_STICK_OTA
       run_health_check(fw_health, output_holds);
+      const bool defer_saves = fw_health.awaiting_confirmation();
+#else
+      constexpr bool defer_saves = false;
 #endif
       // Cheap when idle: a try_lock and a timestamp compare per service.
       calibration_vendor.expire_stale_update(OTA_IDLE_TIMEOUT);
@@ -1058,6 +1061,7 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
                   .recalibration_requested = recal,
                   .output_hold = hold,
                   .needs_calibration = needs_calibration.load(),
+                  .defer_saves = defer_saves,
                   .settings = store.settings()},
                  ports);
       if (recal) {
@@ -1251,6 +1255,9 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
     while (true) {
 #if CONFIG_OMEGA_STICK_OTA
       run_health_check(fw_health, output_holds);
+      const bool defer_saves = fw_health.awaiting_confirmation();
+#else
+      constexpr bool defer_saves = false;
 #endif
       // Cheap when idle: a try_lock and a timestamp compare per service.
       calibration_vendor.expire_stale_update(OTA_IDLE_TIMEOUT);
@@ -1270,6 +1277,7 @@ static bool run_omega_stick(std::mutex & /*m*/, std::condition_variable & /*cv*/
                 .recalibration_requested = recal,
                 .output_hold = hold,
                 .needs_calibration = needs_calibration.load(),
+                .defer_saves = defer_saves,
                 .settings = store.settings()},
                ports);
       if (recal) {
