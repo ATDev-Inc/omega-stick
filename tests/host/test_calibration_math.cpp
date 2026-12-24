@@ -379,11 +379,14 @@ TEST(autocal_learns_a_one_degree_throw_from_the_first_pushes) {
   Cal::RangeResult r;
   CHECK(feed_still(a, c, r, a.config().center_window, -6.2f, 0.9f, 0.01f));
   CHECK(r.max_x < 0.95f);
-  const float throw_[4][2] = {{1.105f, 0}, {-0.950f, 0}, {0, 1.167f}, {0, -1.183f}};
-  for (const auto &t : throw_) {
+  struct Push {
+    float x, y;
+  };
+  const Push pushes[] = {{1.105f, 0.0f}, {-0.950f, 0.0f}, {0.0f, 1.167f}, {0.0f, -1.183f}};
+  for (const Push &p : pushes) {
     for (int step = 1; step <= 10; ++step) { // pushed out gradually
       const float f = 0.1f * static_cast<float>(step);
-      learn3(a, -6.2f + f * t[0], 0.9f + f * t[1], c, r);
+      learn3(a, -6.2f + f * p.x, 0.9f + f * p.y, c, r);
     }
     learn3(a, -6.2f, 0.9f, c, r);
   }
