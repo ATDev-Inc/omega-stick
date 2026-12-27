@@ -999,8 +999,8 @@ oc::StepInput nudge_off(oc::StepInput in) {
 TEST(control_mouse_nudge_disabled_never_starts_a_nudge) {
   // Each push would nudge with the switch on...
   struct Push {
-    float x, y;
-    NudgeDirection when_on;
+    float x{}, y{};
+    NudgeDirection when_on{};
   };
   const Push pushes[] = {{0.9f, 0.0f, NudgeDirection::RIGHT},
                          {-0.9f, 0.0f, NudgeDirection::LEFT},

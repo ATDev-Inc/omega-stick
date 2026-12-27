@@ -18,6 +18,13 @@ what each part of the number means and how a release is cut.
   development build on the same protocol (a calm note that this console works
   with it). Release builds on a matching protocol show nothing.
   ([#157](https://github.com/ATDev-Inc/omega-stick/pull/157))
+- **A development console at `/next/`.** Anyone running a development build can
+  open <https://atdev-inc.github.io/omega-stick/next/>, the console from the
+  newest `main`, instead of waiting for the next full release. It has no
+  offline copy, and it offers the newest full release for firmware updates.
+  It is refreshed on every Pages deploy, and on each push to `main` that
+  changes the console.
+  ([#156](https://github.com/ATDev-Inc/omega-stick/pull/156))
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the
   page opens again with no internet, so you can still connect the stick and
@@ -42,6 +49,13 @@ what each part of the number means and how a release is cut.
   working; the console falls back to the printed prompts when the firmware
   does not stream progress.
   ([#103](https://github.com/ATDev-Inc/omega-stick/pull/103))
+- **The live view shows the calibrated position once the stick is
+  calibrated.** Outside a calibration, the dot now shows where the stick is
+  after calibration: it stays in the middle inside the deadzone and reaches
+  the outer ring at full deflection, so you can check your deadzone and range
+  by eye. During a calibration, and on a stick that has never been calibrated,
+  the dot still shows the raw sensor reading, as before. Firmware without this
+  change keeps showing the raw reading.
 - **Keep your own copy of the console.** The console has a new "Save a copy of
   this page" button that downloads it as `omega_stick_console.html`, a single
   file that opens from your computer with no internet and connects to the

@@ -38,8 +38,11 @@ jobs:
       with:
         persist-credentials: false
 
+    # From this commit on, the action pins its cppcheck image to a digest. Before
+    # it, the image was `latest`, and an update on 2026-12-13 failed every pull
+    # request. Bumping this can bring a new cppcheck with new findings to fix.
     - name: Run static analysis
-      uses: esp-cpp/StaticAnalysis@36a11b0254834d560700eafd3d11f9f9b31bca7c # master on 2026-10-10
+      uses: esp-cpp/StaticAnalysis@64c3c11b872eb25e894b6c13a801dd1b7732bf83 # master on 2026-12-15
       with:
         # Do not build the project and do not use cmake to generate compile_commands.json
         use_cmake: false

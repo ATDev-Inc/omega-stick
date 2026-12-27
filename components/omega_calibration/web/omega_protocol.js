@@ -363,6 +363,7 @@
       centerX: 0, centerY: 0, noiseRadius: 0,
       minX: 0, maxX: 0, minY: 0, maxY: 0,
       coveredMask: 0, sectorCount: 0, sectors: [],
+      outputValid: false, outputX: 0, outputY: 0,
     };
     const n = payload.length;
     const v = new DataView(payload.buffer, payload.byteOffset, n);
@@ -387,6 +388,11 @@
     const sectors = [];
     for (let i = 0; i < r.sectorCount && o + 4 <= n; i++, o += 4) sectors.push(v.getFloat32(o, true));
     r.sectors = sectors;
+    // Mapped output (normalized -1..1, flags bit4), stage 0 once calibrated.
+    // Valid only when both floats arrived: older firmware does not send them.
+    if (sectors.length < r.sectorCount) return r;
+    if (!f32("outputX") || !f32("outputY")) { r.outputX = 0; return r; }
+    r.outputValid = (r.flags & 16) !== 0;
     return r;
   }
 

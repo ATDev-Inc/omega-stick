@@ -326,6 +326,15 @@ test("legacy releases pass without a marker, others are refused", async () => {
   );
 });
 
+test("latestRelease", async () => {
+  const m = await load();
+  assert.equal(m.latestRelease({ tags: "" }), "");
+  assert.equal(m.latestRelease({ tags: "main\nv1.2\nrelease-1\nv0.1.0-rc1\n\n" }), "");
+  assert.equal(m.latestRelease({ tags: "v0.9.9\nv0.10.0\nv0.2.0\n" }), "v0.10.0");
+  assert.equal(m.latestRelease({ tags: "v0.1.0\nbogus\nv0.1.1\n" }), "v0.1.1");
+  assert.equal(m.latestRelease({ tags: "v1.0.0\nv0.99.99\n" }), "v1.0.0");
+});
+
 test("newerRelease", async () => {
   const m = await load();
   const tags = "v0.1.1\nv0.2.0\nv0.10.0\nnightly\nv0.3.0-rc1\nv0.9.0\n";
@@ -489,6 +498,14 @@ test("CLI: one run per subcommand", async (t) => {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "v0.3.0");
   r = cli("newer-release", "--tag", "v0.3.0", "--tags", tags);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "");
+
+  r = cli("latest-release", "--tags", tags);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "v0.3.0");
+  fs.writeFileSync(tags, "");
+  r = cli("latest-release", "--tags", tags);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "");
 

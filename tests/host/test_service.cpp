@@ -1260,7 +1260,7 @@ TEST(service_calibration_progress_has_the_documented_layout) {
   CHECK_EQ(f->module, CalibrationService::kModule);
   const auto &p = f->payload;
   const std::span<const uint8_t> s(p);
-  CHECK_EQ(p.size(), size_t{179});
+  CHECK_EQ(p.size(), size_t{187});
   CHECK_EQ(p.size(), CalibrationService::kProgressPayloadSize);
   CHECK_EQ(p[0], 6);    // stage: range_sweep
   CHECK_EQ(p[1], 0x0B); // raw_valid | center_valid | finish_available
@@ -1280,7 +1280,9 @@ TEST(service_calibration_progress_has_the_documented_layout) {
   CHECK_NEAR(support::get_f32(p, 51), 19.0f, 0.0);  // sector 0
   CHECK_NEAR(support::get_f32(p, 51 + 3 * 4), 22.0f, 0.0);
   CHECK_NEAR(support::get_f32(p, 51 + 4 * 4), 0.0f, 0.0);
-  CHECK_NEAR(support::get_f32(p, 51 + 31 * 4), 1.5f, 0.0); // the last 4 bytes
+  CHECK_NEAR(support::get_f32(p, 51 + 31 * 4), 1.5f, 0.0); // the last sector
+  CHECK_NEAR(support::get_f32(p, 179), 0.0f, 0.0);         // output_x: not valid in a sweep
+  CHECK_NEAR(support::get_f32(p, 183), 0.0f, 0.0);         // output_y, the last 4 bytes
 
   // Each flag bit on its own.
   const auto byte_of = [](const Progress &r, size_t i) -> uint8_t {
@@ -1295,6 +1297,17 @@ TEST(service_calibration_progress_has_the_documented_layout) {
   q = Progress{};
   CHECK_EQ(byte_of(q, 0), 0); // stage 0: live
   CHECK_EQ(byte_of(q, 1), 0x00);
+
+  // A live position with the mapped output: flag bit4 and the two trailing floats.
+  q = Progress{};
+  q.output_valid = true;
+  q.output_x = -0.25f;
+  q.output_y = 1.0f;
+  CHECK_EQ(byte_of(q, 1), 0x10);
+  const auto live = CalibrationService::build_progress_payload(q);
+  CHECK_EQ(live.size(), CalibrationService::kProgressPayloadSize);
+  CHECK_NEAR(support::get_f32(live, 179), -0.25f, 0.0);
+  CHECK_NEAR(support::get_f32(live, 183), 1.0f, 0.0);
 }
 
 TEST(service_progress_refused_by_the_transport_is_dropped_quietly) {

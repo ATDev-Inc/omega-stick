@@ -498,8 +498,8 @@ TEST(tmag_range_helpers_agree_with_the_raw_conversion_full_scale) {
 TEST(tmag_a1_variant_uses_the_a1_full_scale_values) {
   FakeBus bus;
   struct Case {
-    Tmag::MagneticRange range;
-    double full_scale;
+    Tmag::MagneticRange range{};
+    double full_scale{};
   };
   for (const Case c :
        {Case{Tmag::MagneticRange::LOW, 40.0}, Case{Tmag::MagneticRange::HIGH, 80.0}}) {
@@ -542,10 +542,10 @@ TEST(tmag_variant_defaults_to_auto_and_does_not_change_raw_counts) {
 
 TEST(tmag_auto_variant_is_detected_from_the_device_id_version_field) {
   struct Case {
-    std::uint8_t id;
-    Tmag::Variant variant;
-    double low;
-    double high;
+    std::uint8_t id{};
+    Tmag::Variant variant{};
+    double low{};
+    double high{};
   };
   // Bits 1:0 are the version; the upper bits do not matter.
   for (const Case c :

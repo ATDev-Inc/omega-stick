@@ -142,11 +142,11 @@ public:
   /// boot, after loading or running the first calibration. The control
   /// loop uses set_measured_calibration() instead. Fires
   /// on_calibration_changed().
-  void set_calibration(const CenterResult &center, const RangeResult &range) {
+  void set_calibration(const CenterResult &new_center, const RangeResult &new_range) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      center_ = center;
-      range_ = range;
+      center_ = new_center;
+      range_ = new_range;
     }
     if (on_calibration_changed_) {
       on_calibration_changed_();
@@ -159,14 +159,14 @@ public:
   /// SET_MANUAL_OFFSET the console has since applied, and copying it
   /// wholesale would silently revert that trim. Read center() back
   /// afterwards to pick up the live offsets. Fires on_calibration_changed().
-  void set_measured_calibration(const CenterResult &center, const RangeResult &range) {
+  void set_measured_calibration(const CenterResult &new_center, const RangeResult &new_range) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       const float offset_x = center_.manual_offset_x;
       const float offset_y = center_.manual_offset_y;
-      center_ = center;
+      center_ = new_center;
       OmegaCalibration::set_manual_offset(center_, offset_x, offset_y);
-      range_ = range;
+      range_ = new_range;
     }
     if (on_calibration_changed_) {
       on_calibration_changed_();
