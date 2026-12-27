@@ -562,7 +562,8 @@ the original decision.
 
 > **Amended by [D27](#d27-the-stick-calibrates-itself-as-it-is-used).** The
 > hold below now also ends when the stick calibrates itself, which it does once
-> it has been left still for about 2 s; the console calibration is optional.
+> it has been let go, pushed and let go again; the console calibration is
+> optional.
 
 A stick without a usable calibration boots quiet. It does not run the
 interactive sweep at boot and does not halt: USB, the console service and the
@@ -605,24 +606,31 @@ and the console reads a payload without it as "not reported".
 ## D27: The stick calibrates itself as it is used
 
 **Decision.** The user does not have to run a calibration. Self-calibration
-(`OmegaCalibration::AutoCalibrator`, driven from `omega_control`) does two
+(`OmegaCalibration::AutoCalibrator`, driven from `omega_control`) does three
 things:
 
 - **Center, when there is no usable calibration.** While the D26 hold is in
-  effect, the control loop collects 2 s of consecutive good readings (200 on
-  the mouse loop, 400 on the XAC loop). The stick counts as left alone when no
-  reading lies further from the window's mean than 6 times the sensor's noise,
-  estimated from the steps between consecutive readings (at least 0.05 and at
-  most 1 degree of tilt). Then the mean becomes the center, the readings'
-  spread the noise radius, and every side gets a tiny default reach
-  (`default_range`, 0.25 degrees, raised to six noise radii on a noisy sensor),
-  so the first push toward each side grows it to the user's own reach. The
-  result is applied and the hold ends; it is saved at once, unless the
-  running firmware is still pending verification (below). A window that is
-  not still loses its oldest quarter and the search goes on, so the output
-  stays neutral until the stick is let go, and the center is found at most
-  2.5 s after that. A board with a usable saved calibration keeps it; drift
-  correction (CAL-5) handles small changes of its center.
+  effect, the control loop looks for the position the stick goes back to by
+  itself. A place is a possible center once the stick has been still there for
+  2 s of consecutive good readings (200 on the mouse loop, 400 on the XAC
+  loop): no reading lies further from their mean than 6 times the sensor's
+  noise, estimated from the steps between consecutive readings (at least 0.05
+  and at most 1 degree of tilt). It becomes the center when the stick is then
+  pushed further than the default reach, comes back to within 0.1 degrees of it
+  and is still there for half a second, provided it has been still nowhere else
+  for longer (counting at most 4 s for each place). So the output starts at most
+  a second after the first push is let go, and that push itself does nothing.
+  Every side gets a tiny default reach (`default_range`, 0.25 degrees, raised to
+  six noise radii on a noisy sensor), so the first push toward each side grows
+  it to the user's own reach. A board with a usable saved calibration keeps it;
+  drift correction (CAL-5) handles small changes of its center.
+- **Doubt, on a self-found calibration only.** When the stick stays still at one
+  place more than 0.2 degrees from the center for 5 s, the center is given up:
+  the output is held neutral and the search above runs again, with both places
+  known, so one return to the right one ends it. Coming back to the same center
+  keeps the learned reach. After three returns to the center and 10 s of rest
+  there the center is proven, and it takes 15 s instead of 5. A center loaded
+  from flash counts as proven. Nothing is saved before the center is proven.
 - **Reach, as the stick is used, on a self-found calibration only.** Whenever
   a (median-of-3 filtered) reading goes more than 2 % past a side's recorded
   reach, that side's reach grows to the reading at once. Each side learns on
@@ -635,7 +643,7 @@ things:
   3 s, at most once every 30 s. The calibration file records whether its
   reach was self-found (`range_self_calibrated`), so learning carries on
   after a restart.
-- **Nothing is saved while an update is pending.** While the running image
+- **Nothing is saved while an update is pending either.** While the running image
   is pending verification (`FirmwareHealthCheck::awaiting_confirmation()`,
   `StepInput::defer_saves`), the control loop saves no calibration: the
   self-found center, learned reach and drift corrections wait until the host
@@ -685,18 +693,39 @@ roughly doubles the shortfall (a push to 80 % of the reach gives 0.67, 70 %
 gives 0.44). Shrinking after 3 short pushes is back on, on self-found
 calibrations only.
 
+Being still was then enough for the center (2 s, saved at once), on the
+assumption that a hand sways more than the sensor's noise. On a real stick it
+does not have to: a full push is only about 1 degree of tilt, the noise radius
+0.022, and a stick held at half push with up to 3 % sway passed as still every
+time in host tests. Let go, the cursor ran at full speed, for good and after a
+power cycle, where D26 alone would have held it neutral. That is easy to reach:
+whoever installs an update with the stick may still have a hand on it when it
+restarts. Asking for a return to the same place removes that case, but readings
+alone cannot tell the rest position from a place a hand goes back to more often
+than it lets go. So the guarantee is a different one: **let go of the stick and
+the output stops.** The doubt rule gives that whatever the center is. In host
+runs of 2800 simulated users who ignored the cursor for 90 s and then let go,
+it stopped within 16 s for all of them, also after a power cycle; without the
+rule it never stopped for 1747. The simulator does not show the original
+problem at its real size, since its full push is about 27 degrees.
+
 **Consequences and limits.**
 
 - D26 still decides what happens without a usable calibration (boot quiet,
-  output neutral), but the hold now usually ends by itself 2 to 2.5 s after
-  the stick is let go, instead of waiting for the console.
-- A stick held perfectly motionless away from its rest position (resting
-  against something, not held by a hand, which sways) cannot be told from one
-  at rest, and that position becomes its center. Drift correction only moves
-  the center inside the deadzone, so this lasts until a console calibration.
-  The center is not re-found on its own after that, because a stick that
-  settles off center after a release (#100) would then move its center with
-  every release.
+  output neutral), but the hold now usually ends by itself with the first push
+  and release, instead of waiting for the console.
+- The center can still be wrong for a while: when the stick is held still at one
+  spot for longer than it rests, moved away and held at that spot again. It then
+  moves the cursor for up to 5 s after it is let go (15 s if the spot was
+  returned to often enough to be proven and saved) before the output stops.
+- On a self-found calibration, a push held for 5 s (15 s once proven) with no more
+  sway than the sensor's noise pauses the output until it is let go. This is
+  most likely in XAC mode, holding the stick against its edge. A console
+  calibration is never doubted.
+- A wrong center less than 0.2 degrees from the rest position is not noticed: a
+  stick settles up to about 0.13 degrees off its center after a push (#100), and
+  that must not hold the output. It moves the cursor slowly until a console
+  calibration.
 - There is no slip guard beyond the median filter: a reading past the reach for
   more than one sample (for example the stick slipping in its socket) grows
   that side, which then needs more travel for the same speed until 3
@@ -720,8 +749,10 @@ calibrations only.
   that saves while an update is pending (a console calibration, or
   SAVE_TO_FLASH, which writes the calibration file along with the settings)
   still writes a schema 2 file, which a rollback to v0.1.x refuses.
-- The stillness limits (`still_noise_ratio`, `still_floor`, `still_radius`)
-  and the window length are first guesses, to be checked on hardware.
+- The stillness limits (`still_noise_ratio`, `still_floor`, `still_radius`), the
+  window length, and the doubt and proof limits (`doubt_distance`, `doubt_after`,
+  `doubt_proven_after`, `proven_after_returns`, `proven_after_rest`) are first
+  guesses, to be checked on hardware.
 
 ---
 

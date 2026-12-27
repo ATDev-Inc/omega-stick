@@ -13,15 +13,21 @@ what each part of the number means and how a release is cut.
 
 - **The stick calibrates itself.** You no longer have to run a calibration. A
   new stick, or one whose saved calibration cannot be used, finds its center
-  by itself once you let go of it and it has been still for about two
-  seconds, and then learns how far you can reach in each direction as you
-  use it: the first time you push further than before, that direction
-  adjusts so your full reach gives full speed. The first push in each
+  by itself: let go of it for about two seconds, push it any way you like and
+  let go again. That first push does not move the cursor; the stick works
+  about a second after you let go. It then learns how far you can reach in
+  each direction as you use it: the first time you push further than before,
+  that direction adjusts so your full reach gives full speed. If it ever
+  takes the wrong spot for its center, let go of the stick: the cursor stops
+  within about 15 seconds and the stick looks for its center again. Until you
+  run a calibration from the console, a push held without the slightest
+  movement for that long (5 seconds on a stick that has only just found its
+  center) also pauses the output until you let go. The first push in each
   direction after it finds its center runs fast until it has learned your
   reach. If a direction ends up slow (a hard push or the stick slipping in
   its socket counted as reach), it speeds back up after three ordinary
-  pushes that way. What it learns is saved when the stick has
-  rested for a few seconds, and not while a firmware update is still waiting
+  pushes that way. What it learns is saved once the stick has come back to
+  its center a few times and rested for a few seconds, and not while a firmware update is still waiting
   to be confirmed, so going back to the earlier firmware keeps your old
   calibration. A calibration you run from the console stays exactly as you
   left it: the stick only learns on a calibration it found itself.
@@ -74,7 +80,8 @@ what each part of the number means and how a release is cut.
   stronger or weaker magnet, or a sensor with slightly different gain, no
   longer changes how far the stick has to move. A calibration saved by older
   firmware is in different units and cannot be converted, so after updating
-  the stick holds still until you let go of it and it calibrates itself again
+  the output stays still until you let go of the stick, push it and let go
+  again, and it calibrates itself
   (see "The stick calibrates itself" above). Your other settings (deadzones,
   nudge clicks, input mode) are kept. Going back to older firmware needs a
   calibration from the console.

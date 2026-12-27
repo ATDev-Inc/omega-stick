@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "name": "a saved calibration below the noise ratio boots quiet and is replaced by self-calibration once the stick is left still",
+  "name": "a saved calibration below the noise ratio boots quiet and is replaced by self-calibration once the stick is let go, pushed and let go again",
   "steps": [
     { "at_ms": 0, "pattern": "calibrate" },
     { "at_ms": 500, "action": "recalibrate" },
@@ -35,10 +35,14 @@
     { "at_ms": 46000, "stick": [-0.6, 0] },
     { "at_ms": 46100, "expect": { "neutral": true, "mouse_moved": "none" } },
     { "at_ms": 46200, "stick": [0, 0] },
-    { "at_ms": 49500, "expect": { "calibrated": true, "needs_calibration": false, "center_max": 0.05 } },
-    { "at_ms": 50000, "stick": [0, 0] },
-    { "at_ms": 50500, "stick": [0.6, 0] },
+    { "at_ms": 49000, "stick": [0, 0] },
+    { "at_ms": 49200, "stick": [0.6, 0] },
+    { "at_ms": 49700, "stick": [0.6, 0] },
+    { "at_ms": 49900, "stick": [0, 0] },
+    { "at_ms": 51500, "stick": [0, 0] },
+    { "at_ms": 51500, "expect": { "calibrated": true, "needs_calibration": false, "center_max": 0.05, "mouse_moved": "none" } },
     { "at_ms": 52000, "stick": [0.6, 0] },
-    { "at_ms": 52500, "expect": { "mouse_moved": "right", "neutral": false } }
+    { "at_ms": 53500, "stick": [0.6, 0] },
+    { "at_ms": 54000, "expect": { "mouse_moved": "right", "neutral": false } }
   ]
 }

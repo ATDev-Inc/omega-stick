@@ -262,9 +262,17 @@ struct SimPorts : espp::omega_control::Ports {
     }
   }
 
+  void center_doubted() override {
+    // As main.cpp.
+    needs_calibration = true;
+    host.console_text(
+        "The self-found center looks wrong; output is held neutral until it is found again.");
+    host.live.have_calibration = false; // sim: for the scenarios' calibrated check
+  }
+
   void auto_calibrated(espp::OmegaCalibration::CenterResult &center,
                        const espp::OmegaCalibration::RangeResult &range) override {
-    // As main.cpp: the control core saves it next, unless saves are deferred.
+    // As main.cpp: the control core saves it once it is proven.
     apply_drift(center, range);
     if (needs_calibration.exchange(false)) {
       host.console_text("Self-calibration found the center; output resumes.");
@@ -502,7 +510,7 @@ std::string boot(Host &host, int reset_reason) {
   std::error_code cal_ec;
 
   // D26/D27, as in main.cpp: without a usable calibration the board boots quiet
-  // until it calibrates itself (still for a moment) or the console calibrates
+  // until it calibrates itself (let go, pushed, let go) or the console calibrates
   // it. No sweep runs at boot.
   if (espp::OmegaCalibration::load(center, range, calibration_path, cal_ec)) {
     host.console_text("Loaded existing calibration.");
@@ -515,8 +523,8 @@ std::string boot(Host &host, int reset_reason) {
       espp::OmegaCalibration::set_manual_offset(center, MANUAL_OFFSET_X, MANUAL_OFFSET_Y);
     }
     host.console_text(format("No usable calibration (%s).", cal_ec.message().c_str()));
-    host.console_text("Output is held neutral until the stick has been left still for a "
-                      "moment (self-calibration) or a console calibration succeeds.");
+    host.console_text("Output is held neutral until the stick has been let go, pushed and let go "
+                      "again (self-calibration) or a console calibration succeeds.");
   }
 
   store.set_calibration(center, range);

@@ -198,9 +198,10 @@ struct StepInput {
   bool output_hold{false};
   /// D26/D27: there is no usable calibration, so the output stays neutral as
   /// for output_hold. Unlike output_hold it lets a recalibration request
-  /// through. Self-calibration ends it as soon as the stick has been still
-  /// for a moment (Ports::auto_calibrated()), or a successful sweep does; the
-  /// caller clears the flag either way.
+  /// through. Self-calibration ends it once the stick has been let go, pushed
+  /// and let go again (Ports::auto_calibrated()), or a successful sweep does;
+  /// the caller clears the flag either way, and sets it again when
+  /// self-calibration gives its center up (Ports::center_doubted()).
   bool needs_calibration{false};
   /// The running firmware image is pending verification and may still be
   /// rolled back (FirmwareHealthCheck::awaiting_confirmation()). Nothing the
@@ -240,6 +241,9 @@ struct StepOutput {
   /// push the calibration into the joystick.
   bool drift_applied{false};
   bool save_calibration{false}; ///< Persist the drift-corrected or learned calibration.
+  /// The self-found center looks wrong (AutoCalibrator::doubt_center()): the
+  /// output must be held neutral until self-calibration finds one again.
+  bool center_doubted{false};
 };
 
 struct CommonState {
@@ -339,10 +343,15 @@ inline void drift_step(CommonState &common, const StepInput &in, float mapped_ma
 // Shared by both engines, after drift_step: self-calibration grows a side's
 // reach when the stick goes past it (D27; only on a self-found calibration),
 // and asks for a save once the stick has rested afterwards, but not while
-// saves are deferred. A failed read repeats the previous sample, so it
-// teaches nothing.
+// saves are deferred. A center the stick stays away from is given up first. A
+// failed read repeats the previous sample, so it teaches nothing.
 inline void learn_step(CommonState &common, const StepInput &in, float mapped_magnitude,
                        StepOutput &out) {
+  if (in.stick.read_ok &&
+      common.autocal.doubt_center(in.stick.raw_x, in.stick.raw_y, common.center, common.range)) {
+    out.center_doubted = true;
+    return;
+  }
   if (in.stick.read_ok &&
       common.autocal.learn(in.stick.raw_x, in.stick.raw_y, common.center, common.range)) {
     out.drift_applied = true;
@@ -623,8 +632,12 @@ inline void on_recalibration_done(CommonState &common, MouseState *mouse,
     common.range = new_range;
   }
   common.drift.reset();
-  // The sweep saved its own result; learning continues from it.
-  common.autocal.reset();
+  if (ok) {
+    // The sweep saved its own result and needs no proof. A failed one leaves
+    // self-calibration, and anything it still has to save, as it was.
+    common.autocal.reset();
+    common.autocal.trust_center();
+  }
   if (mouse) {
     detail::reset_gesture(*mouse, post_sweep.x, post_sweep.y, now);
   }
@@ -648,10 +661,13 @@ struct Ports {
   /// Self-calibration found the center of a stick that had no usable
   /// calibration (D27): put `center`/`range` into the store and the live
   /// joystick, and clear the needs-calibration hold. Saving is not the
-  /// adapter's job: the tick calls save_to_flash() next, unless saves are
-  /// deferred. As for apply_drift(), the adapter writes the store's center
-  /// (with its live manual offset) back into `center`.
+  /// adapter's job: the tick calls save_to_flash() once the center is proven
+  /// and the stick rests. As for apply_drift(), the adapter writes the store's
+  /// center (with its live manual offset) back into `center`.
   virtual void auto_calibrated(CenterResult &center, const RangeResult &range) = 0;
+  /// The self-found center looks wrong (StepOutput::center_doubted): set the
+  /// needs-calibration hold again, so the next ticks look for the center.
+  virtual void center_doubted() = 0;
   /// Pushes a drift-nudged or reach-grown calibration into the store and the live joystick.
   /// The store keeps its own live manual offset (the console may have changed
   /// it since this copy was taken), so the adapter writes the store's center
@@ -707,11 +723,11 @@ inline FaultEdge sensor_fault_update(CommonState &common, const StepInput &in, P
 }
 
 // Acts on a save request (StepOutput::save_calibration, a self-found center):
-// saves now, or, while saves are deferred (a pending firmware image), keeps
-// the request for learn_step to make once they are allowed and the stick
-// rests.
+// saves now, or, while saves are deferred (a pending firmware image) or the
+// center is not proven yet, keeps the request for learn_step to make once they
+// are allowed and the stick rests.
 inline void save_or_defer(CommonState &common, const StepInput &in, Ports &ports) {
-  if (in.defer_saves) {
+  if (in.defer_saves || !common.autocal.center_proven()) {
     common.autocal.mark_dirty();
   } else {
     ports.save_to_flash();
@@ -723,7 +739,7 @@ inline void save_or_defer(CommonState &common, const StepInput &in, Ports &ports
 // its center from the raw readings (D27). Not during a firmware update hold.
 // A failed read or a sensor fault restarts the search, so the window is
 // always consecutive good readings. Once found, the calibration goes through
-// the ports, which end the hold, and is saved unless saves are deferred.
+// the ports, which end the hold; it is saved once it is proven.
 inline void seek_center_step(CommonState &common, const StepInput &in, const FaultEdge &fault,
                              Ports &ports) {
   if (in.output_hold || !in.needs_calibration) {
@@ -792,6 +808,9 @@ inline void mouse_tick(MouseState &s, const StepInput &in, Ports &ports) {
   if (out.save_calibration) {
     detail::save_or_defer(s.common, in, ports);
   }
+  if (out.center_doubted) {
+    ports.center_doubted();
+  }
 }
 
 inline void xac_tick(XacState &s, const StepInput &in, Ports &ports) {
@@ -829,6 +848,9 @@ inline void xac_tick(XacState &s, const StepInput &in, Ports &ports) {
   }
   if (out.save_calibration) {
     detail::save_or_defer(s.common, in, ports);
+  }
+  if (out.center_doubted) {
+    ports.center_doubted();
   }
 }
 

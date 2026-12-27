@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "a stick held at half push from power-up, then let go, does not move the cursor, before or after a restart, and works once it is pushed and let go",
+  "steps": [
+    { "at_ms": 0, "stick": [0.5, 0] },
+    { "at_ms": 8000, "stick": [0.5, 0] },
+    { "at_ms": 8000, "expect": { "calibrated": false, "needs_calibration": true, "neutral": true } },
+    { "at_ms": 8200, "stick": [0, 0] },
+    { "at_ms": 14000, "expect": { "mouse_moved": "none", "neutral": true, "sensor_fault": false } },
+    { "at_ms": 14500, "action": "restart" },
+    { "at_ms": 20000, "stick": [0, 0] },
+    { "at_ms": 20000, "expect": { "mouse_moved": "none", "neutral": true, "needs_calibration": true } },
+    { "at_ms": 20300, "stick": [0.8, 0] },
+    { "at_ms": 21000, "stick": [0.8, 0] },
+    { "at_ms": 21200, "stick": [0, 0] },
+    { "at_ms": 23000, "stick": [0, 0] },
+    { "at_ms": 23000, "expect": { "calibrated": true, "needs_calibration": false, "center_max": 0.05, "mouse_moved": "none" } },
+    { "at_ms": 23500, "stick": [0.6, 0] },
+    { "at_ms": 24500, "stick": [0.6, 0] },
+    { "at_ms": 24500, "expect": { "mouse_moved": "right" } }
+  ]
+}

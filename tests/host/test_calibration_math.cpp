@@ -263,6 +263,24 @@ bool feed_still(Cal::AutoCalibrator &a, Cal::CenterResult &c, Cal::RangeResult &
   return found;
 }
 
+// Lets the stick rest at (x, y) for a window, pushes it `away` along x and
+// lets it go again: what it takes for (x, y) to become the center. Returns
+// whether it did, at most half a window after the release.
+bool find_center(Cal::AutoCalibrator &a, Cal::CenterResult &c, Cal::RangeResult &r, float x,
+                 float y, float jitter = 0.0f, float away = 1.0f) {
+  const int window = a.config().center_window;
+  if (feed_still(a, c, r, window, x, y, jitter) ||
+      feed_still(a, c, r, window / 4, x + away, y, jitter)) {
+    return false; // too early
+  }
+  for (int i = 0; i < window / 2; ++i) {
+    if (a.seek_center(x + ((i % 2) ? jitter : -jitter), y, c, r)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Learns from three identical readings (so the median filter passes them).
 bool learn3(Cal::AutoCalibrator &a, float x, float y, Cal::CenterResult &c, Cal::RangeResult &r) {
   bool grew = false;
@@ -320,9 +338,12 @@ TEST(autocal_seek_center_takes_the_mean_and_spread_of_a_still_window) {
   const auto cfg = a.config();
   Cal::CenterResult c;
   Cal::RangeResult r;
-  CHECK(!feed_still(a, c, r, cfg.center_window - 1, 3.0f, -2.0f, 0.03f));
+  // However long it is still, it is not the center before it has been left and
+  // come back to: a hand could be holding it.
+  CHECK(!feed_still(a, c, r, 5 * cfg.center_window, 3.0f, -2.0f, 0.03f));
   CHECK_NEAR(c.center_x, 0.0f, 0.0); // untouched until found
-  CHECK(feed_still(a, c, r, 1, 3.0f, -2.0f, 0.03f));
+  CHECK(find_center(a, c, r, 3.0f, -2.0f, 0.03f));
+  CHECK(!a.center_proven());
   // The mean of a +/-0.03 wobble is the rest position, and the spread is the
   // noise radius (quiet enough for the default reach).
   CHECK_NEAR(c.center_x, 3.0f, 0.002);
@@ -346,7 +367,8 @@ TEST(autocal_seek_center_starts_a_noisy_sensor_above_its_noise_floor) {
   Cal::RangeResult r;
   // A +/-0.8 wobble is still (under still_radius) but too noisy for the tiny
   // default reach: the start is raised to twice the usable floor.
-  CHECK(feed_still(a, c, r, a.config().center_window, 0.0f, 0.0f, 0.8f));
+  // It has to be pushed further than that start to count as pushed away.
+  CHECK(find_center(a, c, r, 0.0f, 0.0f, 0.8f, 8.0f));
   CHECK(a.config().default_range < 2.0f * Cal::MIN_USABLE_TO_NOISE_RATIO * c.noise_radius);
   CHECK_NEAR(r.max_x, 2.0f * Cal::MIN_USABLE_TO_NOISE_RATIO * c.noise_radius, 1e-5);
   CHECK_NEAR(r.min_y, -2.0f * Cal::MIN_USABLE_TO_NOISE_RATIO * c.noise_radius, 1e-5);
@@ -358,7 +380,7 @@ TEST(autocal_first_push_grows_the_tiny_default_to_the_users_reach) {
   Cal::AutoCalibrator a;
   Cal::CenterResult c;
   Cal::RangeResult r;
-  CHECK(feed_still(a, c, r, a.config().center_window, 0.0f, 0.0f, 0.02f));
+  CHECK(find_center(a, c, r, 0.0f, 0.0f, 0.02f));
   CHECK_NEAR(r.max_x, a.config().default_range, 0.0);
   // A full push at 5 degrees, reached gradually.
   for (float x = 0.5f; x <= 5.0f; x += 0.5f) {
@@ -377,7 +399,7 @@ TEST(autocal_learns_a_one_degree_throw_from_the_first_pushes) {
   Cal::AutoCalibrator a;
   Cal::CenterResult c;
   Cal::RangeResult r;
-  CHECK(feed_still(a, c, r, a.config().center_window, -6.2f, 0.9f, 0.01f));
+  CHECK(find_center(a, c, r, -6.2f, 0.9f, 0.01f, 0.5f));
   CHECK(r.max_x < 0.95f);
   struct Push {
     float x, y;
@@ -402,7 +424,7 @@ TEST(autocal_seek_center_keeps_the_manual_offset) {
   c.manual_offset_x = 0.5f;
   c.manual_offset_y = -0.25f;
   Cal::RangeResult r;
-  CHECK(feed_still(a, c, r, a.config().center_window, 3.0f, 1.0f));
+  CHECK(find_center(a, c, r, 3.0f, 1.0f));
   CHECK_NEAR(c.manual_offset_x, 0.5f, 0.0);
   CHECK_NEAR(c.effective_center_x(), 3.0f, 1e-5);
   CHECK_NEAR(c.effective_center_y(), 1.0f, 1e-5);
@@ -418,8 +440,8 @@ TEST(autocal_seek_center_rejects_a_window_with_movement) {
   CHECK(!a.seek_center(cfg.still_radius * 1.5f + 0.1f, 0.0f, c, r));
   // ...and a wobble wider than still_radius never settles.
   CHECK(!feed_still(a, c, r, 3 * cfg.center_window, 0.0f, 0.0f, cfg.still_radius * 1.2f));
-  // A new still window is accepted.
-  CHECK(feed_still(a, c, r, cfg.center_window, 0.0f, 0.0f));
+  // Left still, pushed and let go, it is found.
+  CHECK(find_center(a, c, r, 0.0f, 0.0f));
 }
 
 // The review's reproducers (PR #165): a slow push and a held stick used to
@@ -469,25 +491,186 @@ TEST(autocal_seek_center_rejects_a_stick_held_off_center_by_a_hand) {
   CHECK(!found);
 }
 
-TEST(autocal_seek_center_finds_a_noisy_rest_within_a_window_and_a_quarter) {
+// The same at the scale of a real stick, whose full push is about 1 degree: a
+// steady hand sways less than the sensor's noise lets through, so stillness
+// alone cannot refuse it. Held at half push from power-up, then let go: neither
+// place may become the center until the stick has been pushed and let go again.
+TEST(autocal_seek_center_does_not_take_a_steadily_held_stick_for_the_center) {
+  Cal::AutoCalibrator a;
+  Gauss noise(5);
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  const auto hold = [&](float x, float sway, int readings) {
+    for (int i = 0; i < readings; ++i) {
+      const float t = 0.01f * static_cast<float>(i);
+      if (a.seek_center(x + sway * std::sin(2.0f * kPi * t) + noise(0.0075f), noise(0.0075f), c,
+                        r)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  CHECK(!hold(0.5f, 0.02f, 1000));
+  CHECK(!hold(0.0f, 0.0f, 1000)); // let go
+  CHECK(!hold(0.8f, 0.02f, 100)); // the first push
+  CHECK(hold(0.0f, 0.0f, 100));   // let go again: found within a second
+  CHECK_NEAR(c.effective_center_x(), 0.0f, 0.01);
+  CHECK_NEAR(c.effective_center_y(), 0.0f, 0.01);
+}
+
+TEST(autocal_seek_center_prefers_the_place_it_has_been_still_longest) {
+  Cal::AutoCalibrator a;
+  const int window = a.config().center_window;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  // At rest for 4 s, then one push held still for 2 s, let go for a moment,
+  // and the same push again: that is still not the center.
+  CHECK(!feed_still(a, c, r, 2 * window, 0.0f, 0.0f, 0.01f));
+  CHECK(!feed_still(a, c, r, window, 0.8f, 0.0f, 0.01f));
+  CHECK(!feed_still(a, c, r, window / 8, 0.0f, 0.0f, 0.01f));
+  CHECK(!feed_still(a, c, r, window / 2, 0.8f, 0.0f, 0.01f));
+  bool found = false;
+  for (int i = 0; i < window / 2 && !found; ++i) {
+    found = feed_still(a, c, r, 1, 0.0f, 0.0f);
+  }
+  CHECK(found);
+  CHECK_NEAR(c.effective_center_x(), 0.0f, 0.01);
+}
+
+TEST(autocal_doubts_a_center_the_stick_stays_away_from) {
+  Cal::AutoCalibrator a;
+  const auto cfg = a.config();
+  const int quarter = cfg.center_window / 4;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  const auto stay = [&](float x, int readings) {
+    for (int i = 0; i < readings; ++i) {
+      if (a.doubt_center(x + ((i % 2) ? 0.01f : -0.01f), 0.0f, c, r)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  // A hand kept going back to 0.5 degrees, so that became the center.
+  CHECK(find_center(a, c, r, 0.5f, 0.0f, 0.01f));
+  // Let go, the stick rests at 0: given up after 5 s, not before.
+  CHECK(!stay(0.0f, cfg.doubt_after * quarter - 1));
+  CHECK(stay(0.0f, 1));
+  // The search goes on from there: one push and release finds the real one.
+  CHECK(!feed_still(a, c, r, quarter, 0.8f, 0.0f, 0.01f));
+  bool found = false;
+  for (int i = 0; i < 2 * quarter && !found; ++i) {
+    found = feed_still(a, c, r, 1, 0.0f, 0.0f);
+  }
+  CHECK(found);
+  CHECK_NEAR(c.effective_center_x(), 0.0f, 0.02);
+
+  // Settling a little off center (#100), or moving, is no reason for doubt.
+  CHECK(!stay(cfg.doubt_distance - 0.05f, 100 * quarter));
+  for (int i = 0; i < 100 * quarter; ++i) {
+    CHECK(!a.doubt_center(0.5f + 0.3f * std::sin(0.05f * static_cast<float>(i)), 0.0f, c, r));
+  }
+}
+
+TEST(autocal_a_doubted_center_that_was_right_comes_back_with_its_reach) {
+  Cal::AutoCalibrator a;
+  const auto cfg = a.config();
+  const int quarter = cfg.center_window / 4;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  CHECK(find_center(a, c, r, 0.0f, 0.0f, 0.01f));
+  learn3(a, 1.0f, 0.0f, c, r);
+  CHECK_NEAR(r.max_x, 1.0f, 1e-5);
+  // One push held without any sway for 5 s pauses the output...
+  bool doubted = false;
+  for (int i = 0; i < cfg.doubt_after * quarter; ++i) {
+    doubted = a.doubt_center(1.0f, 0.0f, c, r) || doubted;
+  }
+  CHECK(doubted);
+  // ...until it is let go: the same center, and the reach it had learned.
+  bool found = false;
+  for (int i = 0; i < 2 * quarter && !found; ++i) {
+    found = feed_still(a, c, r, 1, 0.0f, 0.0f);
+  }
+  CHECK(found);
+  CHECK_NEAR(c.effective_center_x(), 0.0f, 0.01);
+  CHECK_NEAR(r.max_x, 1.0f, 1e-5);
+}
+
+TEST(autocal_a_center_is_proven_by_returns_and_rest) {
+  Cal::AutoCalibrator a;
+  const auto cfg = a.config();
+  const int quarter = cfg.center_window / 4;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  CHECK(a.center_proven()); // a loaded calibration needs no proof
+  CHECK(find_center(a, c, r, 0.0f, 0.0f, 0.01f));
+  const auto stay = [&](float x, int quarters) {
+    for (int i = 0; i < quarters * quarter; ++i) {
+      CHECK(!a.doubt_center(x + ((i % 2) ? 0.01f : -0.01f), 0.0f, c, r));
+    }
+  };
+  stay(0.0f, 2 * cfg.proven_after_rest); // rest alone proves nothing
+  CHECK(!a.center_proven());
+  a.mark_dirty();
+  const auto t0 = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
+  CHECK(!a.should_save(0.0f, t0));
+  CHECK(!a.should_save(0.0f, t0 + std::chrono::minutes(1))); // nor is it saved
+  for (int i = 0; i < cfg.proven_after_returns; ++i) {
+    CHECK(!a.center_proven());
+    stay(0.8f, 1);
+    stay(0.0f, 1);
+  }
+  CHECK(a.center_proven());
+  CHECK(a.should_save(0.0f, t0 + std::chrono::minutes(2)));
+  // A proven center is given up too, later.
+  bool doubted = false;
+  int readings = 0;
+  while (!doubted && readings < 2 * cfg.doubt_proven_after * quarter) {
+    doubted = a.doubt_center(0.8f, 0.0f, c, r);
+    ++readings;
+  }
+  CHECK_EQ(readings, cfg.doubt_proven_after * quarter);
+}
+
+TEST(autocal_never_doubts_a_sweeps_center) {
+  Cal::AutoCalibrator a;
+  Cal::CenterResult c;
+  Cal::RangeResult r;
+  usable(c, r, 1.0f, 0.02f);
+  r.self_calibrated = false;
+  for (int i = 0; i < 100 * a.config().center_window; ++i) {
+    CHECK(!a.doubt_center(0.8f, 0.0f, c, r));
+  }
+}
+
+TEST(autocal_seek_center_finds_a_noisy_rest_soon_after_the_release) {
   Cal::AutoCalibrator a;
   const int window = a.config().center_window;
   Gauss noise(4);
   Cal::CenterResult c;
   Cal::RangeResult r;
   // Moving for a while, then let go at (1, -2) with Gaussian noise of 0.1
-  // degrees per axis: found at most a window and a quarter later.
+  // degrees per axis, pushed after a window and a quarter and let go again:
+  // found at most half a window later.
   for (int i = 0; i < 3 * window; ++i) {
     CHECK(!a.seek_center(0.05f * static_cast<float>(i % 100), 0.0f, c, r));
+  }
+  const auto rest = [&] { return a.seek_center(1.0f + noise(0.1f), -2.0f + noise(0.1f), c, r); };
+  for (int i = 0; i < window + window / 4; ++i) {
+    CHECK(!rest());
+  }
+  for (int i = 0; i < window / 4; ++i) {
+    CHECK(!a.seek_center(5.0f + noise(0.1f), -2.0f + noise(0.1f), c, r));
   }
   int readings = 0;
   bool found = false;
   while (!found && readings < 2 * window) {
-    found = a.seek_center(1.0f + noise(0.1f), -2.0f + noise(0.1f), c, r);
+    found = rest();
     ++readings;
   }
   CHECK(found);
-  CHECK(readings <= window + window / 4);
+  CHECK(readings <= window / 2);
   CHECK_NEAR(c.center_x, 1.0f, 0.05);
   CHECK_NEAR(c.center_y, -2.0f, 0.05);
   CHECK(r.self_calibrated);
@@ -508,8 +691,12 @@ TEST(autocal_seek_center_restarts_on_a_non_finite_reading) {
   Cal::RangeResult r;
   CHECK(!feed_still(a, c, r, cfg.center_window - 1, 1.0f, 1.0f));
   CHECK(!a.seek_center(std::nanf(""), 1.0f, c, r));
+  // The window started again, so this one is one reading short...
   CHECK(!feed_still(a, c, r, cfg.center_window - 1, 1.0f, 1.0f));
-  CHECK(feed_still(a, c, r, 1, 1.0f, 1.0f));
+  CHECK(!feed_still(a, c, r, cfg.center_window / 4, 3.0f, 1.0f));
+  CHECK(!feed_still(a, c, r, cfg.center_window / 2, 1.0f, 1.0f));
+  // ...and a whole one is needed.
+  CHECK(find_center(a, c, r, 1.0f, 1.0f));
 }
 
 TEST(autocal_learn_leaves_a_sweeps_reach_alone) {

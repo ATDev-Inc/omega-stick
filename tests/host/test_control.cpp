@@ -108,6 +108,7 @@ struct FakePorts : oc::Ports {
     last_applied = c;
     last_range = r;
   }
+  void center_doubted() override { calls.push_back("center_doubted"); }
   void apply_drift(Cal::CenterResult &c, const Cal::RangeResult &r) override {
     calls.push_back("apply_drift");
     last_applied = c;
@@ -1591,6 +1592,21 @@ int hold_uncalibrated(oc::MouseState &s, FakePorts &ports, int start_ms, int tic
   return ms;
 }
 
+// Rests an uncalibrated stick at (raw_x, raw_y) for a window, pushes it 2
+// degrees right and lets it go until its center is found. Returns the time
+// after the last tick; ports.count("auto_calibrated") tells whether it was.
+int find_center_uncalibrated(oc::MouseState &s, FakePorts &ports, int start_ms, float raw_x,
+                             float raw_y) {
+  const int window = oc::MOUSE_AUTOCAL_CONFIG.center_window;
+  const int before = ports.count("auto_calibrated");
+  int ms = hold_uncalibrated(s, ports, start_ms, window, raw_x, raw_y);
+  ms = hold_uncalibrated(s, ports, ms, window / 4, raw_x + 2.0f, raw_y);
+  for (int i = 0; i < window / 2 && ports.count("auto_calibrated") == before; ++i) {
+    ms = hold_uncalibrated(s, ports, ms, 1, raw_x, raw_y);
+  }
+  return ms;
+}
+
 // A usable calibration centered on (0, 0) with `reach` degrees on every side,
 // self-found (so it learns) unless `self_calibrated` is false, as a console
 // sweep's is.
@@ -1614,16 +1630,18 @@ oc::StepInput pending(oc::StepInput in) {
 
 } // namespace
 
-TEST(control_self_calibration_finds_the_center_of_a_still_stick) {
+TEST(control_self_calibration_finds_the_center_a_stick_comes_back_to) {
   FakePorts ports;
   oc::MouseState s = fresh_mouse();
   const int window = oc::MOUSE_AUTOCAL_CONFIG.center_window;
   CHECK_EQ(window, 200); // 2 s of 10 ms polls
-  hold_uncalibrated(s, ports, 10, window - 1, 3.0f, -2.0f);
+  // Being still is not enough: a hand could be holding the stick.
+  const int ms = hold_uncalibrated(s, ports, 10, window, 3.0f, -2.0f);
   CHECK_EQ(ports.count("auto_calibrated"), 0);
-  hold_uncalibrated(s, ports, 10 * window, 1, 3.0f, -2.0f);
+  find_center_uncalibrated(s, ports, ms, 3.0f, -2.0f);
   CHECK_EQ(ports.count("auto_calibrated"), 1);
-  CHECK_EQ(ports.count("save"), 1); // saved at once: no image is pending
+  CHECK_EQ(ports.count("save"), 0); // not before it is proven
+  CHECK(s.common.autocal.dirty());
   CHECK(s.common.range.self_calibrated);
   CHECK_NEAR(s.common.center.effective_center_x(), 3.0f, 1e-5);
   CHECK_NEAR(s.common.center.effective_center_y(), -2.0f, 1e-5);
@@ -1642,7 +1660,7 @@ TEST(control_self_calibration_keeps_the_live_manual_offset) {
   FakePorts ports;
   ports.live_offset_x = 0.5f;
   oc::MouseState s = fresh_mouse();
-  hold_uncalibrated(s, ports, 10, oc::MOUSE_AUTOCAL_CONFIG.center_window, 3.0f, 0.0f);
+  find_center_uncalibrated(s, ports, 10, 3.0f, 0.0f);
   CHECK_EQ(ports.count("auto_calibrated"), 1);
   // The rest position becomes the effective center; the trim is kept.
   CHECK_NEAR(s.common.center.manual_offset_x, 0.5f, 0.0);
@@ -1668,8 +1686,10 @@ TEST(control_self_calibration_restarts_after_a_failed_read) {
   oc::StepInput bad = uncalibrated(failed_read(0.0f, 0.0f, ms, 1.0f, 1.0f));
   oc::mouse_tick(s, bad, ports);
   ms = hold_uncalibrated(s, ports, ms + 10, window - 1, 1.0f, 1.0f);
+  ms = hold_uncalibrated(s, ports, ms, window / 4, 3.0f, 1.0f);
+  ms = hold_uncalibrated(s, ports, ms, window / 2, 1.0f, 1.0f);
   CHECK_EQ(ports.count("auto_calibrated"), 0); // the window started again
-  hold_uncalibrated(s, ports, ms, 1, 1.0f, 1.0f);
+  find_center_uncalibrated(s, ports, ms, 1.0f, 1.0f);
   CHECK_EQ(ports.count("auto_calibrated"), 1);
 }
 
@@ -1687,11 +1707,16 @@ TEST(control_xac_self_calibration_finds_the_center_too) {
   oc::XacState s;
   const int window = oc::XAC_AUTOCAL_CONFIG.center_window;
   CHECK_EQ(window, 400); // 2 s of 5 ms polls
-  for (int i = 0; i < window - 1; ++i) {
-    oc::xac_tick(s, uncalibrated(input(0.0f, 0.0f, 5 * i, false, -1.5f, 2.5f)), ports);
-  }
+  int i = 0;
+  const auto hold = [&](int ticks, float raw_x) {
+    for (const int end = i + ticks; i < end && ports.count("auto_calibrated") == 0; ++i) {
+      oc::xac_tick(s, uncalibrated(input(0.0f, 0.0f, 5 * i, false, raw_x, 2.5f)), ports);
+    }
+  };
+  hold(window, -1.5f);
+  hold(window / 4, 0.5f);
   CHECK_EQ(ports.count("auto_calibrated"), 0);
-  oc::xac_tick(s, uncalibrated(input(0.0f, 0.0f, 5 * window, false, -1.5f, 2.5f)), ports);
+  hold(window / 2, -1.5f);
   CHECK_EQ(ports.count("auto_calibrated"), 1);
   CHECK_NEAR(s.common.center.effective_center_x(), -1.5f, 1e-5);
   CHECK_EQ(ports.xac.back().x, 0.0f);
@@ -1742,6 +1767,55 @@ TEST(control_self_calibration_shrinks_a_side_the_stick_falls_short_of) {
   CHECK_NEAR(s.common.range.min_x, -5.0f, 1e-5);
   CHECK_NEAR(s.common.range.max_x, 8.0f, 0.0);     // other sides untouched
   CHECK_NEAR(ports.last_range.min_x, -5.0f, 1e-5); // the joystick has it
+  CHECK(s.common.autocal.dirty());
+}
+
+// Let go of the stick and the output stops, even when the center was wrong: a
+// hand kept going back to one spot, so that became the center.
+TEST(control_a_wrong_self_found_center_is_given_up_once_the_stick_is_let_go) {
+  FakePorts ports;
+  oc::MouseState s = fresh_mouse();
+  int ms = find_center_uncalibrated(s, ports, 10, 2.0f, 0.0f);
+  CHECK_EQ(ports.count("auto_calibrated"), 1);
+  // Let go, it rests at 0, which reads as a full push to the left.
+  const int limit =
+      oc::MOUSE_AUTOCAL_CONFIG.doubt_after * oc::MOUSE_AUTOCAL_CONFIG.center_window / 4;
+  const auto rest = [](int t) { return (t / 10) % 2 ? 0.01f : -0.01f; };
+  for (int i = 0; i < limit; ++i, ms += 10) {
+    CHECK_EQ(ports.count("center_doubted"), 0);
+    oc::mouse_tick(s, input(-1.0f, 0.0f, ms, false, rest(ms), 0.0f), ports);
+  }
+  CHECK_EQ(ports.count("center_doubted"), 1);
+  CHECK_EQ(ports.count("save"), 0); // so a power cycle clears it as well
+  // The adapter set the hold: neutral, and the real center is found next.
+  oc::mouse_tick(s, uncalibrated(input(-1.0f, 0.0f, ms, false, 0.0f, 0.0f)), ports);
+  CHECK_EQ(ports.mouse.back().dx, 0);
+  find_center_uncalibrated(s, ports, ms + 10, 0.0f, 0.0f);
+  CHECK_EQ(ports.count("auto_calibrated"), 2);
+  CHECK_NEAR(s.common.center.effective_center_x(), 0.0f, 0.02);
+}
+
+TEST(control_xac_a_wrong_self_found_center_is_given_up_too) {
+  FakePorts ports;
+  oc::XacState s;
+  calibrate_state(s.common, 1.0f, 0.02f);
+  const auto &cfg = oc::XAC_AUTOCAL_CONFIG;
+  // A calibration loaded from flash counts as proven, so this takes 15 s.
+  for (int i = 0; i < cfg.doubt_proven_after * cfg.center_window / 4; ++i) {
+    CHECK_EQ(ports.count("center_doubted"), 0);
+    oc::xac_tick(s, input(0.8f, 0.0f, 5 * i, false, 0.8f + ((i % 2) ? 0.01f : -0.01f), 0.0f),
+                 ports);
+  }
+  CHECK_EQ(ports.count("center_doubted"), 1);
+}
+
+TEST(control_a_failed_sweep_keeps_what_self_calibration_has_to_save) {
+  FakePorts ports;
+  ports.sweep_ok = false;
+  oc::MouseState s = fresh_mouse();
+  calibrate_state(s.common, 8.0f);
+  s.common.autocal.mark_dirty();
+  oc::mouse_tick(s, input(0.0f, 0.0f, 40, /*recal=*/true), ports);
   CHECK(s.common.autocal.dirty());
 }
 
@@ -1808,26 +1882,35 @@ TEST(control_self_calibration_is_not_saved_while_the_image_is_pending) {
   oc::MouseState s = fresh_mouse();
   const int window = oc::MOUSE_AUTOCAL_CONFIG.center_window;
   int ms = 10;
-  for (int i = 0; i < window; ++i, ms += 10) {
-    oc::mouse_tick(s, pending(uncalibrated(input(0.0f, 0.0f, ms, false, 1.0f, 1.0f))), ports);
-  }
+  const auto search = [&](int ticks, float raw_x) {
+    for (int i = 0; i < ticks && ports.count("auto_calibrated") == 0; ++i, ms += 10) {
+      oc::mouse_tick(s, pending(uncalibrated(input(0.0f, 0.0f, ms, false, raw_x, 1.0f))), ports);
+    }
+  };
+  search(window, 1.0f);
+  search(window / 4, 3.0f);
+  search(window / 2, 1.0f);
   CHECK_EQ(ports.count("auto_calibrated"), 1);
   CHECK_EQ(ports.count("save"), 0);
   CHECK(s.common.autocal.dirty()); // kept for later
 
-  // The hold has ended (the adapter cleared it). A push grows a side; the
-  // stick then rests far longer than save_after_rest: still nothing saved.
-  for (int i = 0; i < 3; ++i, ms += 10) {
-    oc::mouse_tick(s, pending(input(1.0f, 0.0f, ms, false, 6.0f, 1.0f)), ports);
-  }
-  CHECK(s.common.range.max_x > 4.0f);
+  // The hold has ended (the adapter cleared it). Pushes grow a side and,
+  // each let go for longer than save_after_rest, prove the center: still
+  // nothing is saved.
   const int rest_ms = static_cast<int>(oc::MOUSE_AUTOCAL_CONFIG.save_after_rest.count());
   // At rest the reading still wanders by the sensor's noise; a frozen one
   // would trip the stuck-sensor fault and hold the output instead.
   const auto rest = [](int t) { return 1.0f + ((t / 10) % 2 ? 0.01f : -0.01f); };
-  for (int end = ms + 3 * rest_ms; ms < end; ms += 10) {
-    oc::mouse_tick(s, pending(input(0.0f, 0.0f, ms, false, rest(ms), 1.0f)), ports);
+  for (int push = 0; push < oc::MOUSE_AUTOCAL_CONFIG.proven_after_returns; ++push) {
+    for (int i = 0; i < 3; ++i, ms += 10) {
+      oc::mouse_tick(s, pending(input(1.0f, 0.0f, ms, false, 6.0f, 1.0f)), ports);
+    }
+    for (int end = ms + 2 * rest_ms; ms < end; ms += 10) {
+      oc::mouse_tick(s, pending(input(0.0f, 0.0f, ms, false, rest(ms), 1.0f)), ports);
+    }
   }
+  CHECK(s.common.range.max_x > 4.0f);
+  CHECK(s.common.autocal.center_proven());
   CHECK_EQ(ports.count("save"), 0);
 
   // MARK_VALID: saved once the stick has rested, and only once.
@@ -1841,8 +1924,12 @@ TEST(control_self_calibration_is_not_saved_while_the_image_is_pending) {
 TEST(control_xac_self_calibration_is_not_saved_while_the_image_is_pending) {
   FakePorts ports;
   oc::XacState s;
-  for (int i = 0; i < oc::XAC_AUTOCAL_CONFIG.center_window; ++i) {
-    oc::xac_tick(s, pending(uncalibrated(input(0.0f, 0.0f, 5 * i, false, 0.5f, 0.5f))), ports);
+  const int window = oc::XAC_AUTOCAL_CONFIG.center_window;
+  for (int i = 0; i < 2 * window && ports.count("auto_calibrated") == 0; ++i) {
+    const bool pushed = i >= window && i < window + window / 4;
+    oc::xac_tick(s,
+                 pending(uncalibrated(input(0.0f, 0.0f, 5 * i, false, pushed ? 2.5f : 0.5f, 0.5f))),
+                 ports);
   }
   CHECK_EQ(ports.count("auto_calibrated"), 1);
   CHECK_EQ(ports.count("save"), 0);
