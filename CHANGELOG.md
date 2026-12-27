@@ -11,6 +11,13 @@ what each part of the number means and how a release is cut.
 
 ### Added
 
+- **The first-flash page links to the previous release.** If the latest
+  version does not work on your stick, step 2 now offers a link to the
+  previous release's own first-flash page. It installs that release and links
+  step 3 to the console from that same release, so recovering from a bad
+  release does not depend on its console. The latest version stays the
+  default.
+  [#155](https://github.com/ATDev-Inc/omega-stick/pull/155)
 - **The console tells you when it does not match your stick's firmware.**
   After connecting, a banner appears if the stick speaks a newer console
   protocol than the page (a warning: some settings may not work or may be

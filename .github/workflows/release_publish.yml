@@ -186,9 +186,8 @@ jobs:
             sha="${ref##* }"
             # An annotated tag points at a tag object; follow it to the commit,
             # through up to 5 nested tag objects. The same loop is in
-            # .github/actions/deploy-site/action.yml ("Find the commit the tag
-            # points at"): keep the two identical, so a tag that passes here
-            # also resolves there.
+            # .github/actions/deploy-site/tag_commit.sh: keep the two
+            # identical, so a tag that passes here also resolves there.
             for _ in 1 2 3 4 5; do
               [ "${type}" = "tag" ] || break
               ref="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq '.object.type + " " + .object.sha')"

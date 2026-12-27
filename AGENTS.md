@@ -119,6 +119,10 @@ which checks the release's sign-off (v0.1.0 and v0.1.1 predate it and are
 allowed by name), checks out the verified commit and runs
 [scripts/assemble_site.mjs](scripts/assemble_site.mjs) (see
 [docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site)).
+The same action publishes the previous full release as its own small site under
+`/previous/<tag>/` (pages, console, firmware; never its service worker) plus the
+pointer `/previous/latest.json`, checked the same way, so the first-flash page
+can link to that release's own page; a failure there fails the deploy.
 It never builds or writes to the release. Every deploy also puts `/next/` on
 the site, the console from the current head of `main` (`--next-tree` of
 `assemble_site.mjs`, no service worker), and
@@ -161,7 +165,7 @@ components/omega_calibration/ calibration maths, sensor fault monitor, persisted
                               the firmware health check, and the browser console (web/, protocol code in omega_protocol.js)
 components/omega_control/     pure, host-tested control-loop logic (nudge clicks, drift, sensor faults, output hold, the
                               recalibration gate) for both modes
-site/                         GitHub Pages landing page, first-flash page (ESP Web Tools) and console service worker, published by release_publish.yml
+site/                         GitHub Pages landing page, first-flash page (ESP Web Tools; links the previous release's own copy) and console service worker, published by release_publish.yml
 scripts/                      release_feed.mjs: builds latest.json, manifest.json and SHA256SUMS for the Pages site;
                               assemble_site.mjs: builds the Pages site for a release tag from its source tree and attached files,
                               plus /next/ (the console from main) when given a second tree;
