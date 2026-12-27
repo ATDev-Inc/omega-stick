@@ -20,6 +20,20 @@ what each part of the number means and how a release is cut.
   becomes one count every few polls. Every direction stays at 100 percent until
   you change it, so nothing differs after an update. Firmware older than this
   does not have the setting, and the console says so. ([#152](https://github.com/ATDev-Inc/omega-stick/pull/152))
+- **The console tells you when it does not match your stick's firmware.**
+  After connecting, a banner appears if the stick speaks a newer console
+  protocol than the page (a warning: some settings may not work or may be
+  refused, with a link to the development console), or if the stick runs a
+  development build on the same protocol (a calm note that this console works
+  with it). Release builds on a matching protocol show nothing.
+  ([#157](https://github.com/ATDev-Inc/omega-stick/pull/157))
+- **A development console at `/next/`.** Anyone running a development build can
+  open <https://atdev-inc.github.io/omega-stick/next/>, the console from the
+  newest `main`, instead of waiting for the next full release. It has no
+  offline copy, and it offers the newest full release for firmware updates.
+  It is refreshed on every Pages deploy, and on each push to `main` that
+  changes the console.
+  ([#156](https://github.com/ATDev-Inc/omega-stick/pull/156))
 - **The hosted console works offline after the first visit.** Once you have
   opened <https://atdev-inc.github.io/omega-stick/console/> with internet, the
   page opens again with no internet, so you can still connect the stick and

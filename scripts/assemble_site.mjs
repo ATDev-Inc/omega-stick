@@ -10,6 +10,11 @@
 //   node scripts/assemble_site.mjs \
 //     --tree <checkout of the tag> --firmware <dir with the release files> \
 //     --release release.json --tag v0.2.0 --out site-out [--release-id 123]
+//     [--next-tree <checkout of the default branch> --next-commit <40 hex>]
+//
+// With --next-tree, the console from that tree (the newest main, not the
+// release) is also copied to next/index.html, for development builds. It has
+// no service worker, and it reads the release feed under firmware/.
 //
 // release.json is
 // `gh release view TAG --json tagName,databaseId,isDraft,isPrerelease,assets`.
@@ -47,6 +52,13 @@ export const TREE_FILES = [
   },
   { src: "site/console-sw.js", dest: "console/sw.js", required: false },
 ];
+
+// The development console, taken from a different tree than the release.
+export const NEXT_FILE = {
+  src: "components/omega_calibration/web/calibration_console.html",
+  dest: "next/index.html",
+};
+const COMMIT_RE = /^[0-9a-f]{40}$/;
 
 export function checkTag(tag) {
   if (!TAG_RE.test(tag)) throw new Error(`--tag must look like v1.2.3, got '${tag}'`);
@@ -215,6 +227,21 @@ export function planTree(treeDir, exists = existsSync) {
   return { copies, missingOptional };
 }
 
+// Validates --next-tree / --next-commit (both or neither) and returns the copy
+// to make, or null. `exists` is injectable for tests.
+export function planNext(args, exists = existsSync) {
+  const tree = args["next-tree"];
+  const commit = args["next-commit"];
+  if (tree === undefined && commit === undefined) return null;
+  if (!tree) throw new Error("--next-commit needs --next-tree");
+  if (!COMMIT_RE.test(commit || "")) {
+    throw new Error(`--next-commit must be 40 lowercase hex characters, got '${commit}'`);
+  }
+  const src = join(tree, ...NEXT_FILE.src.split("/"));
+  if (!exists(src)) throw new Error(`next tree is missing ${NEXT_FILE.src}`);
+  return { src, dest: NEXT_FILE.dest, commit };
+}
+
 export function checkOut(out) {
   if (!existsSync(out)) return;
   if (!statSync(out).isDirectory()) throw new Error(`--out ${out} exists and is not a directory`);
@@ -256,6 +283,7 @@ export function run(args) {
   const files = readFirmwareDir(args.firmware, firmwareFileNames(version));
   checkFirmware(files, release, args.tag);
   const plan = planTree(args.tree);
+  const next = planNext(args);
   checkOut(args.out);
 
   // Every check has passed: only now touch the output directory.
@@ -270,13 +298,21 @@ export function run(args) {
   put(".nojekyll", Buffer.alloc(0));
   for (const c of plan.copies) put(c.dest, readFileSync(c.src));
   for (const name of firmwareFileNames(version)) put(`firmware/${name}`, files.get(name));
-  return { version, project: PROJECT, written, missingOptional: plan.missingOptional };
+  if (next) put(next.dest, readFileSync(next.src));
+  return {
+    version,
+    project: PROJECT,
+    written,
+    missingOptional: plan.missingOptional,
+    next: next ? { commit: next.commit } : null,
+  };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    const { written, missingOptional } = run(parseArgs(process.argv.slice(2)));
+    const { written, missingOptional, next } = run(parseArgs(process.argv.slice(2)));
     for (const w of written) console.log(`${w.path}  ${w.size} bytes  ${w.sha256}`);
+    if (next) console.log(`next/ is the console from commit ${next.commit}`);
     for (const m of missingOptional) console.log(`not in this tag (optional): ${m}`);
   } catch (e) {
     console.error(`${basename(process.argv[1])}: ${e.message}`);
