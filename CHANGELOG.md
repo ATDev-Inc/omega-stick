@@ -76,6 +76,9 @@ what each part of the number means and how a release is cut.
 
 ### Fixed
 
+- **Links in the console are readable in dark mode.** They used the browser's
+  default dark blue, which nearly disappeared on the dark background. They now
+  use the console's own accent color in both themes.
 - **Chrome's "go to page" prompt now opens this project's console.** When the
   stick was plugged in, Chrome offered espp's generic board console, whose
   calibration link went to a page that does not exist on espp's site. The
