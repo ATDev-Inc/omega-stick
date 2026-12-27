@@ -30,15 +30,17 @@ function el() {
   };
 }
 
-// feeds: URL -> object (served), undefined (404) or PENDING (never answers).
-async function loadPage(feeds) {
+// feeds: URL -> object (served), undefined (404), PENDING (never answers) or
+// an Error (the request fails).
+async function loadPage(feeds, protocol = "https:") {
   const nodes = {};
   for (const id of ["version", "notes", "previous-offer", "previous-link"]) {
     nodes[id] = el();
     nodes[id].classList = { add: (c) => nodes[id].classes.add(c) };
   }
+  const rootClasses = new Set();
   const doc = {
-    documentElement: { classList: { add() {} } },
+    documentElement: { classList: { add: (c) => rootClasses.add(c) } },
     getElementById: (id) => nodes[id],
     createElement: () => el(),
     createTextNode: (t) => ({ text: t }),
@@ -48,15 +50,21 @@ async function loadPage(feeds) {
     requested.push(url);
     const body = feeds[url];
     if (body === PENDING) return new Promise(() => {});
+    if (body instanceof Error) return Promise.reject(body);
     return Promise.resolve({
       ok: body !== undefined,
       status: body === undefined ? 404 : 200,
       json: async () => body,
     });
   };
-  vm.runInNewContext(script, { document: doc, navigator: { serial: {} }, fetch, console });
+  vm.runInNewContext(script, { document: doc, navigator: { serial: {} }, location: { protocol }, fetch, console });
   await new Promise((r) => setTimeout(r, 20));
-  return { nodes, requested, shown: () => nodes["previous-offer"].classes.has("shown") };
+  return {
+    nodes,
+    requested,
+    shown: () => nodes["previous-offer"].classes.has("shown"),
+    noFirmware: () => rootClasses.has("no-firmware"),
+  };
 }
 
 const latest = { version: "0.2.0", tag: "v0.2.0", notes_url: "https://example.test/notes/0.2.0" };
@@ -118,6 +126,29 @@ test("a previous pointer that never answers still renders the latest chip", asyn
   const p = await loadPage({ "firmware/latest.json": latest, "previous/latest.json": PENDING });
   assert.equal(p.shown(), false);
   assert.equal(p.nodes.version.textContent, "version 0.2.0");
+});
+
+test("a page with no firmware beside it says so instead of offering an install that fails", async () => {
+  // Served from a copy of site/: the feed is a 404.
+  assert.equal((await loadPage({})).noFirmware(), true);
+  // Opened from disk: the request itself fails.
+  const failed = { "firmware/latest.json": new TypeError("Failed to fetch") };
+  assert.equal((await loadPage(failed, "file:")).noFirmware(), true);
+});
+
+test("the install button stays when the firmware is there or the feed only failed to load", async () => {
+  assert.equal((await loadPage({ "firmware/latest.json": latest })).noFirmware(), false);
+  assert.equal((await loadPage({ "firmware/latest.json": PENDING })).noFirmware(), false);
+  const p = await loadPage({ "firmware/latest.json": new TypeError("Failed to fetch") });
+  assert.equal(p.noFirmware(), false);
+  assert.match(p.nodes.version.textContent, /version unknown/);
+});
+
+test("the no-firmware note hides the installer and links the published page", () => {
+  assert.match(html, /\.no-firmware #version-line, \.no-firmware esp-web-install-button \{ display: none; \}/);
+  const note = /<div id="no-firmware" role="alert">([\s\S]*?)<\/div>/.exec(html)[1];
+  assert.match(note, /no firmware to install/);
+  assert.match(note, /href="https:\/\/atdev-inc\.github\.io\/omega-stick\/flash\.html"/);
 });
 
 test("the markup: no radio choice, a large link, latest manifest, no em dashes", () => {

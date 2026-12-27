@@ -67,7 +67,8 @@ node --test "tests/web/*.test.js"
 - `flash_page.test.js`: the link to the previous release on `site/flash.html`.
   The page's inline script runs in a `vm` against a small fake DOM: the link
   shows only for a valid `previous/latest.json`, a bad tag is ignored, and each
-  feed renders as it settles even when the other 404s or never answers.
+  feed renders as it settles even when the other 404s or never answers. A copy
+  of the page with no firmware beside it says so and hides the installer.
 - `verify_site.test.js`: `scripts/verify_site.mjs`, which checks the live
   Pages site against the assembled one. A local HTTP server stands in for
   Pages and a fake clock replaces the waiting; the site fixture comes from the

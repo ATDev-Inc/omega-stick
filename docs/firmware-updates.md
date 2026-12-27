@@ -369,7 +369,16 @@ action by hand for any full release (see
 the action or the two scripts it also rebuilds the sites of the oldest and the
 newest full release without deploying (`pick-releases` and `rehearse-existing`,
 not a required check): the oldest proves an old layout still rebuilds, the
-newest proves the current one.
+newest proves the current one. Each rebuilt site is kept for 3 days as a run
+artifact named `site-vX.Y.Z`.
+
+To try a change to [flash.html](../site/flash.html) before it is released, do not
+open the file from the repository: the firmware and the console are not beside
+it there, and the page says so. Unzip that artifact, copy your `flash.html` over
+the one in it (it holds the tag's own copy), run `python -m http.server` in that
+folder and open <http://localhost:8000/flash.html>. Web Serial works on
+`localhost`, so this installs real firmware on a real board.
+
 After deploying, the action runs
 [scripts/verify_site.mjs](../scripts/verify_site.mjs), which fetches every file
 of the assembled site from the live URL and requires it to match byte for byte

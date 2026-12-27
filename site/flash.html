@@ -11,6 +11,9 @@
     #unsupported { display: none; }
     .no-serial #unsupported { display: block; }
     .no-serial #install-panel { display: none; }
+    #no-firmware { display: none; }
+    .no-firmware #no-firmware { display: block; }
+    .no-firmware #version-line, .no-firmware esp-web-install-button { display: none; }
     #previous-offer { display: none; }
     #previous-offer.shown { display: block; }
     #previous-offer a {
@@ -79,7 +82,13 @@
 
       <section class="panel" id="install-panel" aria-labelledby="h-install">
         <h2 id="h-install">Step 2: install</h2>
-        <p>Firmware to install: <span id="version" class="chip">checking the latest version...</span>
+        <div id="no-firmware" role="alert">
+          <p><strong>This copy of the page has no firmware to install.</strong> The firmware and the
+            console are only added when the site is published, so the console links on this copy do
+            not work either.</p>
+          <p><a class="btn" href="https://atdev-inc.github.io/omega-stick/flash.html">Open the published page</a></p>
+        </div>
+        <p id="version-line">Firmware to install: <span id="version" class="chip">checking the latest version...</span>
           <span id="notes"></span></p>
         <p id="previous-offer">Latest version not working on your stick? Install the previous
           version instead:
@@ -138,9 +147,19 @@
     // Browser support: Web Serial is Chromium-only.
     if (!("serial" in navigator)) document.documentElement.classList.add("no-serial");
 
+    // site/ in the repository has no firmware/ or console/ beside this page:
+    // assemble_site.mjs adds them. Opened from there, the installer can only
+    // fail ("Failed to download manifest"), so say why and hide it.
+    function noFirmware() { document.documentElement.classList.add("no-firmware"); }
+    if (location.protocol === "file:") noFirmware();
+
     // Show which version will be installed, with a link to its notes.
     fetch("firmware/latest.json", { cache: "no-cache" })
-      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function (r) {
+        if (r.status === 404) noFirmware();
+        if (!r.ok) throw new Error(r.status);
+        return r.json();
+      })
       .then(function (f) {
         document.getElementById("version").textContent = "version " + f.version;
         if (/^https:\/\//.test(f.notes_url)) {
