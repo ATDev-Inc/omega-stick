@@ -28,7 +28,7 @@ public:
   explicit Ota(const Config &config)
       : config_(config) {}
 
-  bool begin(size_t image_size, std::error_code &ec) {
+  bool begin(size_t size, std::error_code &ec) {
     if (before_begin) {
       before_begin();
     }
@@ -48,7 +48,7 @@ public:
       return false;
     }
     active_ = true;
-    image_size_ = image_size;
+    image_size_ = size;
     image.clear();
     ++begin_calls;
     return true;

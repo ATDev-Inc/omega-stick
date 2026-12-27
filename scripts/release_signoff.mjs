@@ -23,6 +23,7 @@
 //               digests alone)
 //   newer-release --tag v0.2.0 --tags tags.txt   (prints a newer full release, or nothing)
 //   previous-release --tag v0.2.0 --tags tags.txt  (prints the newest full release below it, or nothing)
+//   latest-release --tags tags.txt                (prints the newest full release, or nothing)
 //   same-snapshot --before a.json --after b.json   (the draft read twice: exits 1
 //               unless the files, target commit, draft and pre-release state are
 //               unchanged)
@@ -388,6 +389,17 @@ export function previousRelease({ tag, tags }) {
   return best;
 }
 
+// The newest release tag in `tags` (one per line), or "" when there is none.
+// Other lines are ignored.
+export function latestRelease({ tags }) {
+  let newest = "";
+  for (const t of tags.split(/\r?\n/).map((x) => x.trim())) {
+    if (!RELEASE_TAG_RE.test(t)) continue;
+    if (!newest || compareVersions(t.slice(1), newest.slice(1)) > 0) newest = t;
+  }
+  return newest;
+}
+
 // Throws unless `after` (the draft read again just before publishing) is the
 // draft that was downloaded and checked (`before`): same release, still a draft
 // and not a pre-release, same target commit and notes, same files (id, name, size, and digest where
@@ -439,11 +451,12 @@ export function parseArgs(argv) {
     check: ["stage", "release", "tag"],
     "newer-release": ["tag", "tags"],
     "previous-release": ["tag", "tags"],
+    "latest-release": ["tags"],
     "fill-release-id": ["release", "id", "out"],
     "same-snapshot": ["before", "after"],
   }[command];
   if (!required) {
-    throw new Error(`unknown subcommand '${command}' (preflight, app-version, notes, check, newer-release, previous-release, same-snapshot, fill-release-id)`);
+    throw new Error(`unknown subcommand '${command}' (preflight, app-version, notes, check, newer-release, previous-release, latest-release, same-snapshot, fill-release-id)`);
   }
   for (const req of required) {
     if (!args[req]) throw new Error(`missing --${req}`);
@@ -505,6 +518,8 @@ export function run({ command, args }) {
       return newerRelease({ tag: args.tag, tags: readFileSync(args.tags, "utf8") });
     case "previous-release":
       return previousRelease({ tag: args.tag, tags: readFileSync(args.tags, "utf8") });
+    case "latest-release":
+      return latestRelease({ tags: readFileSync(args.tags, "utf8") });
     case "fill-release-id": {
       const body = fillReleaseId(JSON.parse(readFileSync(args.release, "utf8")).body, args.id);
       writeFileSync(args.out, body);

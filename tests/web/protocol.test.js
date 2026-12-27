@@ -686,9 +686,11 @@ test("SET_POSITION_STREAM and FINISH_CALIBRATION frames", () => {
                    concat(ascii("TO"), bytes(0x10, 5, 0x61), u32le(0)));
 });
 
+// o.out = [x, y] appends the mapped output (the current 187-byte layout);
+// without it the payload stops after the sectors, as the first v2 layout did.
 function progressPayload(o) {
   const n = o.sectors.length;
-  const b = new Uint8Array(2 + 8 + 36 + 4 + 1 + 4 * n);
+  const b = new Uint8Array(2 + 8 + 36 + 4 + 1 + 4 * n + (o.out ? 8 : 0));
   const v = new DataView(b.buffer);
   b[0] = o.stage; b[1] = o.flags;
   v.setUint32(2, o.elapsed, true); v.setUint32(6, o.total, true);
@@ -696,6 +698,7 @@ function progressPayload(o) {
   v.setUint32(46, o.mask >>> 0, true);
   b[50] = n;
   o.sectors.forEach((x, i) => v.setFloat32(51 + 4 * i, x, true));
+  if (o.out) o.out.forEach((x, i) => v.setFloat32(51 + 4 * n + 4 * i, x, true));
   return b;
 }
 const sample = {
@@ -718,6 +721,26 @@ test("parseCalibrationProgress: full 179-byte payload", () => {
   assert.equal(r.sectorCount, 32);
   assert.equal(r.sectors.length, 32);
   assert.equal(r.sectors[9], 9 / 8);
+  assert.equal(r.outputValid, false); assert.equal(r.outputX, 0); assert.equal(r.outputY, 0);
+});
+
+test("parseCalibrationProgress: 187-byte live payload carries the mapped output", () => {
+  const live = { ...sample, stage: 0, flags: 0b10011, out: [0.375, -0.625] };
+  const pl = progressPayload(live);
+  assert.equal(pl.length, 187);
+  const r = P.parseCalibrationProgress(pl);
+  assert.equal(r.stage, 0); assert.equal(r.rawValid, true); assert.equal(r.centerValid, true);
+  assert.equal(r.outputValid, true);
+  assert.deepEqual([r.outputX, r.outputY], [0.375, -0.625]);
+  assert.equal(r.rawX, 0.25); // the raw reading is still there
+  // The flag clear: the floats are read but not marked usable.
+  const noFlag = P.parseCalibrationProgress(progressPayload({ ...live, flags: 0b00011 }));
+  assert.equal(noFlag.outputValid, false);
+  // The flag set but the floats cut off (or older firmware): not usable.
+  const cut = P.parseCalibrationProgress(pl.subarray(0, 183));
+  assert.equal(cut.outputValid, false); assert.equal(cut.outputX, 0); assert.equal(cut.outputY, 0);
+  assert.equal(P.parseCalibrationProgress(pl.subarray(0, 179)).outputValid, false);
+  assert.equal(P.parseCalibrationProgress(Uint8Array.of(0, 0x10)).outputValid, false);
 });
 
 test("parseCalibrationProgress: flag bits decode independently", () => {
@@ -739,8 +762,115 @@ test("parseCalibrationProgress: tolerates short payloads and trailing bytes", ()
   const cut = P.parseCalibrationProgress(full.subarray(0, 51 + 4 * 5 + 2));
   assert.equal(cut.sectorCount, 32); assert.equal(cut.sectors.length, 5);
   // Later firmware appends fields: ignored.
-  const longer = new Uint8Array(full.length + 9); longer.set(full);
-  assert.deepEqual(P.parseCalibrationProgress(longer), P.parseCalibrationProgress(full));
+  const withOutput = progressPayload({ ...sample, out: [0.5, 0.5] });
+  const longer = new Uint8Array(withOutput.length + 9); longer.set(withOutput);
+  assert.deepEqual(P.parseCalibrationProgress(longer), P.parseCalibrationProgress(withOutput));
   // Unknown stage numbers keep working.
   assert.equal(P.parseCalibrationProgress(Uint8Array.of(42, 0)).stageName, "stage_42");
+});
+
+// ---------------------------------------------------------------------------
+// consoleVersionNotice (issue #144)
+// ---------------------------------------------------------------------------
+const NEXT = "https://atdev-inc.github.io/omega-stick/next/";
+const STABLE_HREF = "https://atdev-inc.github.io/omega-stick/console/";
+const vn = (o) => P.consoleVersionNotice({
+  deviceProtocolVersion: 2, consoleProtocolVersion: 2, firmwareVersion: "0.2.0", locationHref: STABLE_HREF, ...o });
+
+test("version notice: newer protocol warns and links to the development console", () => {
+  const n = vn({ deviceProtocolVersion: 3 });
+  assert.equal(n.level, "warn");
+  assert.equal(n.linkUrl, NEXT);
+  assert.match(n.text, /newer than this console/);
+  assert.match(n.text, /v3/);
+  assert.match(n.text, /v2/);
+});
+
+test("version notice: newer protocol on /next/ says reload and has no link", () => {
+  for (const href of [NEXT, NEXT + "index.html", NEXT + "?x=1#y"]) {
+    const n = vn({ deviceProtocolVersion: 3, locationHref: href });
+    assert.equal(n.level, "warn");
+    assert.equal(n.linkUrl, null);
+    assert.match(n.text, /Reload this page/);
+    // Branch firmware can be ahead of main, so reloading /next/ may not help.
+    assert.match(n.text, /components\/omega_calibration\/web\/calibration_console\.html from the checkout/);
+  }
+});
+
+test("version notice: the warning off /next/ explains the handoff and the branch case", () => {
+  const n = vn({ deviceProtocolVersion: 3 });
+  assert.match(n.text, /closes this connection/);
+  assert.match(n.text, /from the checkout it was built from/);
+});
+
+test("version notice: no compatibility promise without a known, matching protocol", () => {
+  // Older firmware (protocol v1), and legacy discovery without a protocol version.
+  for (const proto of [1, 0, undefined]) {
+    assert.equal(vn({ deviceProtocolVersion: proto, firmwareVersion: "0.1.0+fc05d71" }), null, String(proto));
+  }
+});
+
+test("version notice: development build on the same protocol is a calm hint", () => {
+  for (const fw of ["0.2.0+abc1234", "0.2.0+abc1234.dirty"]) {
+    const n = vn({ firmwareVersion: fw });
+    assert.equal(n.level, "info");
+    assert.equal(n.linkUrl, NEXT);
+    assert.ok(n.text.includes(fw));
+    assert.match(n.text, /works with it/);
+  }
+});
+
+test("version notice: nothing for release builds, /next/ dev builds or missing data", () => {
+  assert.equal(vn({}), null);
+  assert.equal(vn({ firmwareVersion: "0.2.0+abc", locationHref: NEXT }), null);
+  assert.equal(vn({ firmwareVersion: "" }), null);
+  assert.equal(vn({ firmwareVersion: undefined }), null);
+  assert.equal(vn({ deviceProtocolVersion: 0, firmwareVersion: "" }), null);
+  assert.equal(vn({ deviceProtocolVersion: undefined }), null);
+  assert.equal(vn({ deviceProtocolVersion: 1 }), null);
+  assert.equal(P.consoleVersionNotice(), null);
+});
+
+test("version notice: a file:// page still links to the hosted development console", () => {
+  assert.equal(vn({ deviceProtocolVersion: 3, locationHref: "file:///C:/x/calibration_console.html" }).linkUrl, NEXT);
+  assert.equal(vn({ firmwareVersion: "0.2.0+abc", locationHref: "not a url" }).linkUrl, NEXT);
+  // /next/ on another origin is not the development console.
+  assert.equal(vn({ deviceProtocolVersion: 3, locationHref: "https://example.com/omega-stick/next/" }).linkUrl, NEXT);
+});
+
+test("versionHandoffAllowed: the banner link is held while an update runs or settles, then offered again", () => {
+  const idle = { connectLocked: false, phase: null, uploading: false, downloading: false };
+  assert.equal(P.versionHandoffAllowed(idle), true);
+  // A failed check: the page waits to report which firmware booted.
+  assert.equal(P.versionHandoffAllowed({ ...idle, connectLocked: true, phase: "waiting_rollback" }), false);
+  for (const phase of ["running", "rebooting", "confirming", "switched_no_restart", "link_lost"]) {
+    assert.equal(P.versionHandoffAllowed({ ...idle, phase }), false, phase);
+  }
+  assert.equal(P.versionHandoffAllowed({ ...idle, uploading: true }), false);
+  assert.equal(P.versionHandoffAllowed({ ...idle, downloading: true }), false);
+  // Settled: offered again.
+  assert.equal(P.versionHandoffAllowed({ ...idle, phase: "done" }), true);
+  // The phases the console's controls lock include waiting_rollback.
+  const uc = P.updateControls({ connected: true, busy: false, latestBusy: false, reconnecting: false,
+                                phase: "waiting_rollback", pending: true, revert: { usable: false, reason: "" } });
+  assert.equal(P.versionHandoffAllowed({ ...idle, connectLocked: uc.connectLocked, phase: "waiting_rollback" }), false);
+  assert.ok(!/\u2014/.test(P.VERSION_HANDOFF_HELD_NOTE));
+});
+
+test("version notice: wording has no em dash", () => {
+  const all = [vn({ deviceProtocolVersion: 3 }), vn({ deviceProtocolVersion: 3, locationHref: NEXT }),
+               vn({ firmwareVersion: "0.2.0+abc" })];
+  for (const n of all) assert.ok(!/—/.test(n.text + (n.linkText || "")));
+});
+
+test("version banner elements exist in the console page", () => {
+  const html = require("node:fs").readFileSync(
+    path.join(__dirname, "..", "..", "components", "omega_calibration", "web", "calibration_console.html"), "utf8");
+  for (const id of ["versionBanner", "versionBannerText", "versionBannerLink"]) {
+    assert.ok(html.includes('id="' + id + '"'), id);
+  }
+  // Same tab: a second tab could not open the serial port this page holds.
+  assert.doesNotMatch(html, /id="versionBannerLink"[^>]*target=/);
+  // Readable in both themes, visited or not.
+  assert.match(html, /\.version-banner \.version-link, \.version-banner \.version-link:visited \{ color: var\(--text\); \}/);
 });

@@ -399,8 +399,9 @@ static constexpr auto OTA_IDLE_TIMEOUT = espp::CalibrationService::OTA_IDLE_TIME
 // The console's live position display (SET_POSITION_STREAM): every
 // POSITION_STREAM_PERIOD the polling loops send the latest raw reading as a
 // stage-0 CALIBRATION_PROGRESS to each link whose lease is running. Idle cost
-// is one clock read and a compare per tick. The center is the live
-// calibration's, unless there is none usable (D26).
+// is one clock read and a compare per tick. The center and the mapped output
+// (the joystick's x/y) are the live calibration's, unless there is none
+// usable (D26).
 static void stream_position(espp::CalibrationService &vendor, espp::CalibrationService &cdc,
                             const espp::omega_control::StickSample &sample,
                             const espp::OmegaStore &store, bool calibrated,
@@ -414,8 +415,10 @@ static void stream_position(espp::CalibrationService &vendor, espp::CalibrationS
     return;
   }
   const espp::OmegaCalibration::CenterResult center = store.center();
+  const espp::OmegaCalibration::MappedOutput output{sample.x, sample.y};
   const auto live = espp::OmegaCalibration::live_progress(
-      sample.read_ok, sample.raw_x, sample.raw_y, calibrated ? &center : nullptr);
+      sample.read_ok, sample.raw_x, sample.raw_y, calibrated ? &center : nullptr,
+      calibrated ? &output : nullptr);
   vendor.notify_position(live, now);
   cdc.notify_position(live, now);
 }
