@@ -1,7 +1,8 @@
 name: Deploy site
 description: >
   Assemble the Pages site from a release tag's source tree and the firmware
-  files attached to that GitHub release, then deploy it (or keep it as a run
+  files attached to that GitHub release (plus /next/, the console from the
+  default branch's current head), then deploy it (or keep it as a run
   artifact). First it checks the release against its recorded sign-off and
   checks out the commit the tag points at. The calling job must already have
   checked out the repository at the workflow's ref into the workspace root,
@@ -153,6 +154,38 @@ runs:
           site
           components/omega_calibration/web
 
+    # /next/ is the console from the default branch's head as it is now, taken
+    # inside the lock, so a deploy never wipes it and never publishes a head
+    # that a later push has already replaced. It is a development console: it
+    # may be ahead of the release, and it reads the release feed.
+    - name: Find the default branch's current head
+      id: next
+      if: ${{ steps.newer.outputs.skip != 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -eu
+        branch="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch)"
+        sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${branch}" --jq .sha)"
+        if [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "Head of ${branch} is not a commit id: '${sha}'." >&2
+          exit 1
+        fi
+        echo "/next/ comes from ${branch} at ${sha}"
+        echo "- /next/ is the console from \`${branch}\` at \`${sha}\`" >> "${GITHUB_STEP_SUMMARY}"
+        echo "commit=${sha}" >> "${GITHUB_OUTPUT}"
+
+    - name: Check out the default branch's console
+      if: ${{ steps.newer.outputs.skip != 'true' }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ steps.next.outputs.commit }}
+        path: _next_tree
+        persist-credentials: false
+        sparse-checkout: |
+          components/omega_calibration/web
+
     - name: Download the release's firmware files
       if: ${{ steps.newer.outputs.skip != 'true' }}
       shell: bash
@@ -176,6 +209,7 @@ runs:
       env:
         TAG: ${{ inputs.tag }}
         RELEASE_ID: ${{ inputs.release_id }}
+        NEXT_COMMIT: ${{ steps.next.outputs.commit }}
       run: |
         set -eu
         id_args=()
@@ -188,6 +222,8 @@ runs:
           --release "${RUNNER_TEMP}/release.json" \
           --tag "${TAG}" \
           --out _site \
+          --next-tree _next_tree \
+          --next-commit "${NEXT_COMMIT}" \
           ${id_args[@]+"${id_args[@]}"}
         ls -lR _site
 
