@@ -26,6 +26,8 @@ const ENCODERS = {
   SET_INPUT_MODE_MOUSE: (a) => P.encodeSetInputMode(a.mode),
   SET_INPUT_MODE_INVALID: (a) => P.encodeSetInputMode(a.mode),
   SET_NUDGE_ENABLED_OFF: (a) => P.encodeSetNudgeEnabled(a.enabled),
+  SET_DIRECTION_SPEED: (a) => P.encodeSetDirectionSpeed(a.forward, a.back, a.left, a.right),
+  SET_DIRECTION_SPEED_OUT_OF_RANGE: (a) => P.encodeSetDirectionSpeed(a.forward, a.back, a.left, a.right),
 };
 // Visual calibration entries (any name starting with SET_POSITION_STREAM) arrive
 // when the firmware side regenerates the file; FINISH_CALIBRATION has no payload.

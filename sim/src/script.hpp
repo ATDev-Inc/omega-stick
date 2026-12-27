@@ -3,6 +3,7 @@
 // Simulator scripts: parsing and validation of the JSON timeline described in
 // docs/simulator.md. Executing a script is the host's job (sim_host.cpp).
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -19,6 +20,8 @@ inline constexpr double kMaxDriftRate = 10.0; ///< stick units per minute
 inline constexpr double kMaxNoiseSigma = 1.0; ///< stick units
 inline constexpr double kMaxCenterDeadzone = 0.5;
 inline constexpr double kMaxRangeDeadzone = 0.1;
+inline constexpr double kMinDirectionSpeed = 0.25;
+inline constexpr double kMaxDirectionSpeed = 2.0;
 
 struct Expect {
   std::optional<bool> calibrated;
@@ -48,6 +51,8 @@ struct Step {
   std::string text;             ///< Action value (set_mode, set_nudge_enabled, flash version)
   std::optional<double> center; ///< Action set_deadzone
   std::optional<double> range;
+  std::array<double, 4> speeds{1.0, 1.0, 1.0,
+                               1.0}; ///< Action set_direction_speed: forward, back, left, right
   std::optional<std::string> expect_reply;
   Expect expect;
 };
