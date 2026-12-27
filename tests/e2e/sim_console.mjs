@@ -209,6 +209,8 @@ async function main() {
   await key("ArrowUp", 10);
   await waitFor("dot above center", async () => Number(await ev($("calCanvas") + ".dataset.dotDy")) < -3, 8000).catch(() => { });
   const dotDyUp = await ev($("calCanvas") + ".dataset.dotDy");
+  // The stick was calibrated in (a), so the live view draws the mapped output.
+  const liveView = await ev($("calCanvas") + ".dataset.view");
   await key("Home");
   await sleep(300);
   // Nudge clicks are off on a fresh board (#102), so the console switch must be
@@ -220,11 +222,11 @@ async function main() {
   await pattern("nudge_right");
   await waitFor("a click indicator", async () => /Last click: (left|right)/.test(await text("simLastClick")), 8000).catch(() => { });
   const click1 = await text("simLastClick");
-  check("b", "stick right moves the dot right, pushing up moves it up (negative dy) and draws the live dot above center, nudge is off by default and clicks once turned on",
-    b1 && b1.dx > b0.dx + 3 && b2 && b2.dy < -3 && Number(dotDyUp) < -3 && nudgeOffByDefault &&
+  check("b", "stick right moves the dot right, pushing up moves it up (negative dy) and draws the calibrated live dot above center, nudge is off by default and clicks once turned on",
+    b1 && b1.dx > b0.dx + 3 && b2 && b2.dy < -3 && Number(dotDyUp) < -3 && liveView === "output" && nudgeOffByDefault &&
     /Last click: (left|right)/.test(click1),
     "right: dx " + b0.dx + " -> " + (b1 && b1.dx) + "; up: " + stickText + ", totals " + JSON.stringify(b2) +
-    "; live dot dy when up: " + dotDyUp + "; nudge off by default: " + nudgeOffByDefault + "; nudge: " + click1);
+    "; live dot dy when up: " + dotDyUp + " (" + liveView + " view); nudge off by default: " + nudgeOffByDefault + "; nudge: " + click1);
   await sleep(1500);
   await click("simStopBtn");
 

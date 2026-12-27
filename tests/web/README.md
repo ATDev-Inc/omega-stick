@@ -59,15 +59,19 @@ node --test "tests/web/*.test.js"
   asset digests, `latest.json` and `manifest.json`) and lays out the Pages
   site. Firmware fixtures come from the real `release_feed.mjs`; a failed
   check must leave `--out` unwritten, and the CLI is run once for exit codes.
+  `--next-tree` / `--next-commit` (the development console at `next/index.html`)
+  are covered too, including the refusals.
 - `verify_site.test.js`: `scripts/verify_site.mjs`, which checks the live
   Pages site against the assembled one. A local HTTP server stands in for
   Pages and a fake clock replaces the waiting; the site fixture comes from the
-  real `assemble_site.mjs`. The CLI is run once, with `--interval-s 0`.
+  real `assemble_site.mjs`. The CLI is run once, with `--interval-s 0`. A site
+  with `next/index.html` gets the `next/` directory target.
 - `release_signoff.test.js`: `scripts/release_signoff.mjs`, the logic of the
   draft-release sign-off flow: CHANGELOG section lookup, the preflight version
   and tag checks, the version embedded in an app image (synthetic image), the
   release notes with their machine-readable sign-off record, and the check that
-  a published release still carries exactly the recorded files and tag commit.
+  a published release still carries exactly the recorded files and tag commit,
+  and `latest-release` (the newest full release tag, which `pages_next.yml` uses).
   The CLI is run once per subcommand for exit codes.
 - `sim.test.js`: the simulator helpers in `omega_protocol.js`
   (`encodeSimMessage`, `parseSimMessage`, `validateSimScript` against the rules

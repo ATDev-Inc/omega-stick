@@ -18,15 +18,16 @@ namespace harness {
 
 struct Failure : std::exception {
   std::string message;
-  explicit Failure(std::string m) : message(std::move(m)) {}
+  explicit Failure(std::string m)
+      : message(std::move(m)) {}
   const char *what() const noexcept override { return message.c_str(); }
 };
 
 struct Case {
-  const char *name;
+  const char *name{};
   std::function<void()> fn;
-  bool xfail;
-  const char *reason;
+  bool xfail{};
+  const char *reason{};
 };
 
 inline std::vector<Case> &registry() {
@@ -40,8 +41,7 @@ struct Registrar {
   }
 };
 
-template <typename A, typename B>
-std::string describe(const char *expr, const A &a, const B &b) {
+template <typename A, typename B> std::string describe(const char *expr, const A &a, const B &b) {
   std::ostringstream os;
   os << expr << " (got " << a << " vs " << b << ")";
   return os.str();
@@ -90,42 +90,41 @@ inline int run_all() {
 #define HARNESS_CAT2(a, b) a##b
 #define HARNESS_CAT(a, b) HARNESS_CAT2(a, b)
 
-#define TEST(name)                                                                             \
-  static void HARNESS_CAT(test_fn_, name)();                                                   \
-  static harness::Registrar HARNESS_CAT(test_reg_, name)(#name, HARNESS_CAT(test_fn_, name),   \
-                                                         false, "");                           \
+#define TEST(name)                                                                                 \
+  static void HARNESS_CAT(test_fn_, name)();                                                       \
+  static harness::Registrar HARNESS_CAT(test_reg_, name)(#name, HARNESS_CAT(test_fn_, name),       \
+                                                         false, "");                               \
   static void HARNESS_CAT(test_fn_, name)()
 
-#define XFAIL_TEST(name, reason)                                                               \
-  static void HARNESS_CAT(test_fn_, name)();                                                   \
-  static harness::Registrar HARNESS_CAT(test_reg_, name)(#name, HARNESS_CAT(test_fn_, name),   \
-                                                         true, reason);                        \
+#define XFAIL_TEST(name, reason)                                                                   \
+  static void HARNESS_CAT(test_fn_, name)();                                                       \
+  static harness::Registrar HARNESS_CAT(test_reg_, name)(#name, HARNESS_CAT(test_fn_, name), true, \
+                                                         reason);                                  \
   static void HARNESS_CAT(test_fn_, name)()
 
-#define CHECK(cond)                                                                            \
-  do {                                                                                         \
-    if (!(cond)) {                                                                             \
-      throw harness::Failure(harness::location(__FILE__, __LINE__) +                           \
-                             ": CHECK failed: " #cond);                                        \
-    }                                                                                          \
+#define CHECK(cond)                                                                                \
+  do {                                                                                             \
+    if (!(cond)) {                                                                                 \
+      throw harness::Failure(harness::location(__FILE__, __LINE__) + ": CHECK failed: " #cond);    \
+    }                                                                                              \
   } while (0)
 
-#define CHECK_EQ(a, b)                                                                         \
-  do {                                                                                         \
-    const auto &harness_va = (a);                                                              \
-    const auto &harness_vb = (b);                                                              \
-    if (!(harness_va == harness_vb)) {                                                         \
-      throw harness::Failure(harness::location(__FILE__, __LINE__) + ": CHECK_EQ failed: " +   \
-                             harness::describe(#a " == " #b, harness_va, harness_vb));         \
-    }                                                                                          \
+#define CHECK_EQ(a, b)                                                                             \
+  do {                                                                                             \
+    const auto &harness_va = (a);                                                                  \
+    const auto &harness_vb = (b);                                                                  \
+    if (!(harness_va == harness_vb)) {                                                             \
+      throw harness::Failure(harness::location(__FILE__, __LINE__) + ": CHECK_EQ failed: " +       \
+                             harness::describe(#a " == " #b, harness_va, harness_vb));             \
+    }                                                                                              \
   } while (0)
 
-#define CHECK_NEAR(a, b, eps)                                                                  \
-  do {                                                                                         \
-    const double harness_va = (a);                                                             \
-    const double harness_vb = (b);                                                             \
-    if (std::fabs(harness_va - harness_vb) > (eps)) {                                          \
-      throw harness::Failure(harness::location(__FILE__, __LINE__) + ": CHECK_NEAR failed: " + \
-                             harness::describe(#a " ~= " #b, harness_va, harness_vb));         \
-    }                                                                                          \
+#define CHECK_NEAR(a, b, eps)                                                                      \
+  do {                                                                                             \
+    const double harness_va = (a);                                                                 \
+    const double harness_vb = (b);                                                                 \
+    if (std::fabs(harness_va - harness_vb) > (eps)) {                                              \
+      throw harness::Failure(harness::location(__FILE__, __LINE__) + ": CHECK_NEAR failed: " +     \
+                             harness::describe(#a " ~= " #b, harness_va, harness_vb));             \
+    }                                                                                              \
   } while (0)
