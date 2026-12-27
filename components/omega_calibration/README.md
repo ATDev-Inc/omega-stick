@@ -27,7 +27,8 @@ Calibration schema 2 stores positions as tilt angles in degrees
 instead of raw mT. A schema 1 calibration file cannot be converted, because it
 does not record the Z field, so it fails to load with `Error::outdated_schema`
 and the stick waits for a calibration, as a new board does (D26): it
-calibrates itself once left still for about 2 s (D27), or from the console.
+calibrates itself once let go for about 2 s, pushed and let go again (D27), or
+from the console.
 A self-found calibration is saved with `range_self_calibrated=1`, so it goes on
 learning its reach after a restart; a file without the key (or with 0) is a
 console sweep's, whose reach stays as swept. The settings file is unchanged and still loads. Adding a key under the same schema

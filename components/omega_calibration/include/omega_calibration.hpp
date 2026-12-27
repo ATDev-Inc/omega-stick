@@ -1184,17 +1184,29 @@ public:
   /// so the user never has to run a calibration. The console sweep remains
   /// as an optional reset (it replaces the range this learns).
   ///
-  /// Two parts, both fed the joystick's RAW reading every loop tick:
+  /// Three parts, all fed the joystick's RAW reading every loop tick:
   ///
   ///  - seek_center(), only while there is no usable calibration (a new
-  ///    board, or a saved file that cannot be used): collects
-  ///    `center_window` readings (2 s) and, if the stick was left alone
-  ///    (still_limit(): no reading further from the window's mean than the
-  ///    sensor's own noise allows), takes that mean as the center and their
-  ///    spread as the noise radius, with a default reach of `default_range`
-  ///    on every side. Otherwise the oldest quarter of the window is dropped
-  ///    and the search goes on, so it ends at most a window and a quarter
-  ///    after the stick is let go.
+  ///    board, or a saved file that cannot be used): finds the position the
+  ///    stick goes back to by itself. A place counts as a possible center
+  ///    once the stick has been still there (still_limit(): no reading
+  ///    further from the mean than the sensor's own noise allows) for
+  ///    `center_window` readings (2 s). It becomes the center only when the
+  ///    stick is then pushed away and comes back to it, and has been still
+  ///    there at least as long as anywhere else. Being still is not enough:
+  ///    a hand can hold a stick as still as the sensor can tell, and a held
+  ///    position taken as the center moves the cursor at full speed as soon
+  ///    as the hand lets go. The caller holds the output neutral meanwhile,
+  ///    so the first push does nothing until the stick is let go.
+  ///  - doubt_center(), on a self-found calibration: the readings cannot
+  ///    always tell a rest position from one a hand keeps going back to, so
+  ///    the center can still be wrong. When the stick stays still away from
+  ///    it for `doubt_after`, the center is given up: the caller
+  ///    holds the output neutral and seek_center() runs again. So a stick
+  ///    that is let go always stops moving the cursor. Once the stick has
+  ///    come back to the center often enough (center_proven()) it takes
+  ///    `doubt_proven_after`, and only then is anything saved, so a
+  ///    power cycle clears a wrong center that was not proven.
   ///  - learn(), once calibrated, and only on a calibration seek_center()
   ///    made (RangeResult::self_calibrated; a console sweep stays as the user
   ///    left it): whenever a (median-of-3 filtered) reading goes past a
@@ -1235,6 +1247,28 @@ public:
       /// Spread (degrees of tilt) never exceeded, however noisy the sensor:
       /// beyond it the window is not still.
       float still_radius{1.0f};
+      /// How close (degrees of tilt) the stick must come back to a place
+      /// where it was still to count as back there. Loose enough for a stick
+      /// that settles a little off its center after a push (#100).
+      float return_tolerance{0.1f};
+      /// How long being still at a place counts, at most, when comparing
+      /// places, in center windows (4 s). Without a limit, a stick held for
+      /// a minute would have to rest for a minute before it works.
+      int max_still_windows{2};
+      /// How far (degrees of tilt) from the center a still stick casts doubt
+      /// on it. More than the 0.13 degrees a stick was seen to settle off
+      /// center after a push (#100).
+      float doubt_distance{0.2f};
+      /// How long it has to stay still there, in quarters of a center
+      /// window: 5 s for a new center, 15 s for a proven one. A push held
+      /// that long without any sway pauses the output until it is let go.
+      int doubt_after{10};
+      int doubt_proven_after{30};
+      /// A new center is proven after this many returns to it...
+      int proven_after_returns{3};
+      /// ...and this long still there in all, in quarters of a center window
+      /// (10 s).
+      int proven_after_rest{20};
       /// Reach (degrees of tilt) assumed on every side before any is
       /// learned. Tiny on purpose, below any stick's full tilt, so the
       /// first push toward each side grows it to that push and the reach
@@ -1291,86 +1325,121 @@ public:
     }
 
     /// Feeds one raw reading while there is no usable calibration. Returns
-    /// true once a still window has been found: `center` then holds the new
+    /// true once the center has been found: `center` then holds the new
     /// center (its manual offset kept, so the effective center is the rest
     /// position), noise radius and deadzone, and `range` the default reach,
     /// marked self_calibrated. Otherwise leaves both untouched.
     ///
-    /// The noise is estimated from the steps between consecutive readings:
-    /// for independent noise of sigma per axis a step's squared length
-    /// averages 4 sigma^2. Movement slow enough to hide in a single step
-    /// (a slow push, a hand's sway, a stick settling) still carries the
-    /// window's readings far from their mean, so it fails still_limit().
-    /// A stick held perfectly motionless away from its rest position cannot
-    /// be told apart from one at rest; D27 lists that limit.
+    /// A new place needs a whole still window. Coming back to a known one is
+    /// recognised from a quarter of a window, so the output starts about half
+    /// a second after the stick is let go. A place is "left" once the stick
+    /// has been further from it than the default reach.
+    ///
+    /// What cannot be told apart from readings alone: a stick held still off
+    /// center for longer than it has rested, moved away, and held still at
+    /// that same spot again. D27 lists that limit.
     bool seek_center(float raw_x, float raw_y, CenterResult &center, RangeResult &range) {
       if (!std::isfinite(raw_x) || !std::isfinite(raw_y)) {
         window_.clear();
         return false;
       }
       window_.emplace_back(raw_x, raw_y);
-      const int window = std::max(1, config_.center_window);
-      if (static_cast<int>(window_.size()) < window) {
+      const float x = filter_x_.update(raw_x);
+      const float y = filter_y_.update(raw_y);
+      for (Rest &rest : rests_) {
+        rest.left =
+            rest.left || std::hypot(x - rest.x, y - rest.y) > start_reach(rest.noise_radius);
+      }
+      const size_t window = window_size();
+      const size_t quarter = window / 4;
+      if (window_.size() % quarter != 0) {
         return false;
       }
-      float mean_x = 0.0f, mean_y = 0.0f;
-      for (const auto &[x, y] : window_) {
-        mean_x += x;
-        mean_y += y;
-      }
-      mean_x /= static_cast<float>(window_.size());
-      mean_y /= static_cast<float>(window_.size());
-      float step_sq = 0.0f;
-      for (size_t i = 1; i < window_.size(); ++i) {
-        const float sx = window_[i].first - window_[i - 1].first;
-        const float sy = window_[i].second - window_[i - 1].second;
-        step_sq += sx * sx + sy * sy;
-      }
-      const float sigma = window_.size() > 1
-                              ? std::sqrt(step_sq / (4.0f * static_cast<float>(window_.size() - 1)))
-                              : 0.0f;
-      std::vector<float> radii;
-      radii.reserve(window_.size());
-      for (const auto &[x, y] : window_) {
-        radii.push_back(std::hypot(x - mean_x, y - mean_y));
-      }
-      std::sort(radii.begin(), radii.end());
-      if (radii.back() > still_limit(sigma)) {
-        // The stick moved: drop the oldest quarter and look again once as
-        // many new readings have arrived.
-        const auto drop = static_cast<std::ptrdiff_t>(std::max(1, window / 4));
-        window_.erase(window_.begin(), window_.begin() + drop);
-        return false;
-      }
-      window_.clear();
-      window_.shrink_to_fit(); // not needed again unless the calibration is lost
-      const size_t noise_index =
-          static_cast<size_t>(CENTER_PERCENTILE * static_cast<float>(radii.size() - 1));
 
-      CenterResult found = center;
-      found.center_x = mean_x - center.manual_offset_x;
-      found.center_y = mean_y - center.manual_offset_y;
-      found.noise_radius = radii[noise_index];
-      const float start =
-          std::max(config_.default_range, 2.0f * MIN_USABLE_TO_NOISE_RATIO * found.noise_radius);
-      RangeResult reach;
-      reach.min_x = -start;
-      reach.max_x = start;
-      reach.min_y = -start;
-      reach.max_y = start;
-      reach.deadzone = std::clamp(config_.range_deadzone, 0.0f, MAX_RANGE_DEADZONE);
-      reach.self_calibrated = true;
-      refresh_radii(reach);
-      std::error_code ec;
-      if (!check_usable(found, reach, ec)) {
-        return false; // only with a misconfigured default_range / still_radius
+      const Stillness recent = measure(window_.size() - quarter);
+      if (Rest *here = recent.still ? rest_at(recent.x, recent.y) : nullptr) {
+        here->still_readings =
+            std::min(here->still_readings + quarter,
+                     window * static_cast<size_t>(std::max(1, config_.max_still_windows)));
+        if (here->left && is_stillest(*here) &&
+            accept_center(recent, here->noise_radius, center, range)) {
+          return true;
+        }
       }
-      finalize_center_deadzone(found, reach);
-      center = found;
-      range = reach;
-      reset();
+      if (window_.size() < window) {
+        return false;
+      }
+      const Stillness whole = measure(0);
+      if (whole.still && rest_at(whole.x, whole.y) == nullptr) {
+        if (rests_.size() == MAX_RESTS) {
+          rests_.erase(
+              std::min_element(rests_.begin(), rests_.end(), [](const Rest &a, const Rest &b) {
+                return a.still_readings < b.still_readings;
+              }));
+        }
+        rests_.push_back({whole.x, whole.y, whole.noise_radius, window, false});
+      }
+      // Slide on by a quarter and look again once as many new readings have
+      // arrived.
+      window_.erase(window_.begin(), window_.begin() + static_cast<std::ptrdiff_t>(quarter));
+      return false;
+    }
+
+    /// Feeds one raw reading while a calibration is in use. Returns true when
+    /// a self-found center has to be given up because the stick has stayed
+    /// still away from it: the caller must hold the output neutral and go
+    /// back to seek_center(), which already knows both places. Coming back to
+    /// the same center then takes one return to it and keeps the learned
+    /// reach. Does nothing on a console sweep's calibration.
+    bool doubt_center(float raw_x, float raw_y, const CenterResult &center,
+                      const RangeResult &range) {
+      if (!range.self_calibrated || !std::isfinite(raw_x) || !std::isfinite(raw_y)) {
+        return false;
+      }
+      const float cx = center.effective_center_x();
+      const float cy = center.effective_center_y();
+      away_ = away_ || std::hypot(raw_x - cx, raw_y - cy) > start_reach(center.noise_radius);
+      window_.emplace_back(raw_x, raw_y);
+      const size_t window = window_size();
+      if (window_.size() < window / 4) {
+        return false;
+      }
+      const Stillness recent = measure(0);
+      window_.clear();
+      const float offset = std::hypot(recent.x - cx, recent.y - cy);
+      if (!recent.still || offset <= config_.doubt_distance) {
+        off_quarters_ = 0;
+        if (recent.still && offset <= config_.return_tolerance) {
+          follow_rest();
+        }
+        return false;
+      }
+      if (off_quarters_ > 0 &&
+          std::hypot(recent.x - off_x_, recent.y - off_y_) > config_.return_tolerance) {
+        off_quarters_ = 0; // still, but somewhere else than before
+      }
+      if (off_quarters_ == 0) {
+        off_x_ = recent.x;
+        off_y_ = recent.y;
+      }
+      if (++off_quarters_ < (proven_ ? config_.doubt_proven_after : config_.doubt_after)) {
+        return false;
+      }
+      const size_t still = window * static_cast<size_t>(std::max(1, config_.max_still_windows));
+      rests_ = {{cx, cy, center.noise_radius, still, true},
+                {recent.x, recent.y, recent.noise_radius, still, false}};
+      off_quarters_ = 0;
+      proven_ = false;
       return true;
     }
+
+    /// Whether the center can be saved: it came from a console sweep or a
+    /// saved file, or the stick has come back to it often enough since
+    /// seek_center() found it.
+    bool center_proven() const { return proven_; }
+
+    /// The center was replaced by one that needs no proof (a console sweep).
+    void trust_center() { proven_ = true; }
 
     /// Most pushes shrink_after_pushes can name.
     static constexpr int MAX_SHRINK_PUSHES = 8;
@@ -1436,7 +1505,8 @@ public:
 
     /// True when learned reach is waiting to be saved and the stick has now
     /// rested (mapped magnitude at or below rest_magnitude) for
-    /// save_after_rest, and the last save was at least min_save_interval ago.
+    /// save_after_rest, the last save was at least min_save_interval ago, and
+    /// the center is proven (center_proven()).
     /// A true return counts as the save.
     bool should_save(float mapped_magnitude, std::chrono::steady_clock::time_point now) {
       if (mapped_magnitude > config_.rest_magnitude) {
@@ -1446,7 +1516,7 @@ public:
       if (!rest_since_) {
         rest_since_ = now;
       }
-      if (!dirty_ || now - *rest_since_ < config_.save_after_rest) {
+      if (!dirty_ || !proven_ || now - *rest_since_ < config_.save_after_rest) {
         return false;
       }
       if (last_save_ && now - *last_save_ < config_.min_save_interval) {
@@ -1462,7 +1532,7 @@ public:
 
     /// Asks for a save at the next should_save() that allows one: for a
     /// self-found center, or any other change, that could not be saved when
-    /// it was made (StepInput::defer_saves).
+    /// it was made (StepInput::defer_saves, or a center not proven yet).
     void mark_dirty() { dirty_ = true; }
 
     /// Records a save made for another reason (drift correction, a self-found
@@ -1472,18 +1542,145 @@ public:
       last_save_ = now;
     }
 
-    /// Restarts the center window and the filters and forgets unsaved
+    /// Restarts the center search and the filters and forgets unsaved
     /// learning, e.g. after a console sweep (which saves its own result).
     void reset() {
       window_.clear();
+      rests_.clear();
       filter_x_.reset();
       filter_y_.reset();
       rest_since_.reset();
       dirty_ = false;
       sides_ = {};
+      away_ = false;
+      off_quarters_ = 0;
+      returns_ = 0;
+      rest_quarters_ = 0;
     }
 
   private:
+    // A place where the stick has been still for a whole center window.
+    struct Rest {
+      float x, y;            // mean of that window
+      float noise_radius;    // and its spread
+      size_t still_readings; // how long the stick has been still here in all
+      bool left;             // the stick has been pushed away from it since
+    };
+    static constexpr size_t MAX_RESTS = 4;
+
+    // The mean and spread of a run of readings, and whether it was still.
+    struct Stillness {
+      float x{0.0f}, y{0.0f};
+      float noise_radius{0.0f};
+      bool still{false};
+    };
+
+    // Measures the window's readings from index `first` on.
+    //
+    // The noise is estimated from the steps between consecutive readings: for
+    // independent noise of sigma per axis a step's squared length averages
+    // 4 sigma^2. Movement slow enough to hide in a single step (a slow push,
+    // a hand's sway, a stick settling) still carries the readings far from
+    // their mean, so it fails still_limit().
+    Stillness measure(size_t first) const {
+      const float n = static_cast<float>(window_.size() - first);
+      Stillness out;
+      float step_sq = 0.0f;
+      for (size_t i = first; i < window_.size(); ++i) {
+        out.x += window_[i].first / n;
+        out.y += window_[i].second / n;
+        if (i > first) {
+          const float sx = window_[i].first - window_[i - 1].first;
+          const float sy = window_[i].second - window_[i - 1].second;
+          step_sq += sx * sx + sy * sy;
+        }
+      }
+      const float sigma = n > 1.0f ? std::sqrt(step_sq / (4.0f * (n - 1.0f))) : 0.0f;
+      std::vector<float> radii;
+      radii.reserve(window_.size() - first);
+      for (size_t i = first; i < window_.size(); ++i) {
+        radii.push_back(std::hypot(window_[i].first - out.x, window_[i].second - out.y));
+      }
+      std::sort(radii.begin(), radii.end());
+      out.still = radii.back() <= still_limit(sigma);
+      out.noise_radius =
+          radii[static_cast<size_t>(CENTER_PERCENTILE * static_cast<float>(radii.size() - 1))];
+      return out;
+    }
+
+    size_t window_size() const { return static_cast<size_t>(std::max(4, config_.center_window)); }
+
+    // The stick has been still at the center for another quarter window.
+    void follow_rest() {
+      if (proven_) {
+        return;
+      }
+      if (away_) {
+        away_ = false;
+        ++returns_;
+      }
+      ++rest_quarters_;
+      proven_ =
+          returns_ >= config_.proven_after_returns && rest_quarters_ >= config_.proven_after_rest;
+    }
+
+    // The known place within return_tolerance of (x, y), or nullptr.
+    Rest *rest_at(float x, float y) {
+      for (Rest &rest : rests_) {
+        if (std::hypot(x - rest.x, y - rest.y) <= config_.return_tolerance) {
+          return &rest;
+        }
+      }
+      return nullptr;
+    }
+
+    // Whether the stick has been still nowhere longer than at `here`.
+    bool is_stillest(const Rest &here) const {
+      return std::all_of(rests_.begin(), rests_.end(), [&here](const Rest &rest) {
+        return rest.still_readings <= here.still_readings;
+      });
+    }
+
+    // The reach every side starts from, above what the noise would swamp.
+    float start_reach(float noise_radius) const {
+      return std::max(config_.default_range, 2.0f * MIN_USABLE_TO_NOISE_RATIO * noise_radius);
+    }
+
+    // Makes the measured position the center, with the default reach, or the
+    // learned one when this is the center doubt_center() gave up.
+    bool accept_center(const Stillness &at, float noise_radius, CenterResult &center,
+                       RangeResult &range) {
+      CenterResult found = center;
+      found.center_x = at.x - center.manual_offset_x;
+      found.center_y = at.y - center.manual_offset_y;
+      found.noise_radius = noise_radius;
+      std::error_code ec;
+      RangeResult reach = range;
+      const bool same_center =
+          std::hypot(at.x - center.effective_center_x(), at.y - center.effective_center_y()) <=
+          config_.return_tolerance;
+      if (!range.self_calibrated || !same_center || !check_usable(found, reach, ec)) {
+        const float start = start_reach(noise_radius);
+        reach = {};
+        reach.min_x = -start;
+        reach.max_x = start;
+        reach.min_y = -start;
+        reach.max_y = start;
+        reach.deadzone = std::clamp(config_.range_deadzone, 0.0f, MAX_RANGE_DEADZONE);
+        reach.self_calibrated = true;
+        refresh_radii(reach);
+        if (!check_usable(found, reach, ec)) {
+          return false; // only with a misconfigured default_range / still_radius
+        }
+      }
+      finalize_center_deadzone(found, reach);
+      center = found;
+      range = reach;
+      reset();
+      proven_ = false;
+      return true;
+    }
+
     // The pushes toward one side, for shrinking its reach.
     struct SidePushes {
       bool active{false};
@@ -1541,6 +1738,14 @@ public:
 
     Config config_;
     std::vector<std::pair<float, float>> window_;
+    std::vector<Rest> rests_;
+    // doubt_center(): a loaded or swept center counts as proven.
+    bool proven_{true};
+    bool away_{false};     // pushed away from the center since it last rested there
+    int returns_{0};       // times it came back
+    int rest_quarters_{0}; // quarter windows it was still there
+    int off_quarters_{0};  // quarter windows in a row still at (off_x_, off_y_)
+    float off_x_{0.0f}, off_y_{0.0f};
     MedianFilter3 filter_x_, filter_y_;
     std::optional<std::chrono::steady_clock::time_point> rest_since_;
     std::optional<std::chrono::steady_clock::time_point> last_save_;
