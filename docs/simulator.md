@@ -112,7 +112,7 @@ Simulator to page:
 
 | Message | Meaning |
 |---|---|
-| `{"type":"hello","sim":"omega_sim","version":1,"fw":"0.1.0+sim","mode":"mouse","slot":"ota_0"}` | Sent once after connecting |
+| `{"type":"hello","sim":"omega_sim","version":1,"fw":"0.2.0+sim","mode":"mouse","slot":"ota_0"}` | Sent once after connecting |
 | `{"type":"hid","mode":"mouse","dx":3,"dy":-1,"wheel":0,"buttons":0}` | Mouse output since the last message: `dx`, `dy`, `wheel` are sums, `buttons` is the latest state (bit 0 left, bit 1 right). At most 30 per second |
 | `{"type":"hid","mode":"xac","x":0.25,"y":-0.5}` | Gamepad output, latest value. At most 30 per second |
 | `{"type":"sensor","x":0.4,"y":-0.1,"bx":12.3,"by":-3.1,"ok":true,"fault":"ok"}` | Stick position and simulated field in mT. At most 10 per second |

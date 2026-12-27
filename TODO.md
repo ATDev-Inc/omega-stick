@@ -131,9 +131,49 @@ Check `build-no-ota/sdkconfig` has `CONFIG_OMEGA_STICK_OTA` not set. See
       downloaded and verified the image, and the stick confirmed 0.1.1 with its
       calibration and settings kept.
 
+## Release flow and Pages site
+
+Reworked on 2026-12-05 after an audit of the release flow (issues #141 to
+#145): a release is now built as a draft, tested on a stick, then published
+by "Publish release", and the Pages site is built from the release and checked
+live after every deploy. See
+[docs/firmware-updates.md](docs/firmware-updates.md#releases-and-the-pages-site).
+
+- [x] Build the Pages site from a release tag, with a manual "Redeploy Pages
+      site" and a runbook for pulling a bad release (#141, PR #146). The
+      rebuilt v0.1.1 site matched the live one byte for byte, and a real
+      redeploy of v0.1.1 on 2026-12-05 passed its live-site check.
+- [x] Check the live site against the built one after every deploy (#142,
+      PR #148).
+- [x] Draft releases with a hardware sign-off before publishing (#143,
+      PR #149).
+- [ ] First real run of "Prepare release" and "Publish release": v0.2.0, held
+      until the XAC work (#133) lands. Closes #137.
+- [ ] Previous release on the first-flash page (#145, PR #155). Held for the
+      acceptance test: install the previous version from its page, calibrate
+      with the console it links, move the cursor.
+- [ ] Development console at `/next/` (#144): PR #156 (the site) and PR #157
+      (console banner) merged on 2026-12-27. `/next/` is live, and the push that
+      merged #157 redeployed it by itself. Left: PR #158 (development builds
+      open `/next/`), and posting the `/next/` link in #137 for sticks already
+      flashed. Hardware checks:
+  - [ ] #157: with a stick connected over Web Serial on Windows, follow the
+        banner link and reconnect on the new page.
+  - [ ] #158: a development build and a release build, each in mouse and XAC
+        mode; Chrome's plug-in prompt offers `/next/` and `/console/`
+        respectively.
+
 ## Features (M2, v0.2.0)
 
 - [ ] Response curves, and displacement versus isometric modes (D9).
+- [ ] Mouse speed by direction (#147, PR #152): Marshall tried it on a stick on
+      2026-12-13 and wants to look at it in person before it merges. The lag and
+      skipping seen there only happen with nudge clicks on (2026-12-27), which
+      is what PR #163 changes. Still to check: slow pushes at 25 to 50 percent
+      move smoothly, and nudge clicks and scrolls are unchanged at any speed.
+- [ ] Cursor jump and held clicks with nudge clicks on (PR #163): Marshall tried
+      it on 2026-12-20 and finds the lower exit threshold (0.4) too sensitive;
+      the default to ship is still to be settled.
 - [ ] Per-axis gain and inversion.
 - [ ] Tremor filter, default off (D8).
 - [ ] Profiles.
