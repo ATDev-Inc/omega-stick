@@ -6,6 +6,8 @@
 // make these pass.
 
 #include <cstdint>
+#include <cstring>
+#include <new>
 #include <vector>
 
 #include "test_harness.hpp"
@@ -74,8 +76,8 @@ TEST(xac_centered_report_is_neutral) {
   CHECK_EQ(int(bytes[RZ]), center);
   CHECK_EQ(int(bytes[BRAKE]), 0);
   CHECK_EQ(int(bytes[ACCEL]), 0);
-  // 0x0f is outside the hat's 1..8 logical range: the null state, no D-pad.
-  CHECK_EQ(int(bytes[HAT] & 0x0f), int(Report::Hat::CENTERED));
+  // No D-pad direction: HAT_NULL (0), outside the hat's 1..8 logical range.
+  CHECK_EQ(int(bytes[HAT]), int(Report::HAT_NULL));
   CHECK_EQ(int(bytes[BUTTONS_LO]), 0);
   CHECK_EQ(int(bytes[BUTTONS_HI] & 0x0f), 0);
 }
@@ -99,4 +101,62 @@ TEST(xac_stick_x_moves_report_x) {
   CHECK_EQ(int(rx[Y]), int(c[Y]));
   CHECK_EQ(int(uy[Y]), int(Report::joystick_min));
   CHECK_EQ(int(uy[X]), int(c[X]));
+}
+
+TEST(xac_stick_leaves_z_and_rz_centered) {
+  Report r;
+  r.set_joystick(1.0f, -1.0f);
+  r.set_joystick(-0.5f, 0.75f);
+
+  const auto bytes = r.get_report();
+  const int center = Report::joystick_center;
+  CHECK(int(bytes[X]) != center);
+  CHECK(int(bytes[Y]) != center);
+  CHECK_EQ(int(bytes[Z]), center);
+  CHECK_EQ(int(bytes[RZ]), center);
+
+  // The raw 8-bit setters write X/Y too.
+  Report raw;
+  raw.set_x(std::uint8_t{0x20});
+  raw.set_y(std::uint8_t{0xE0});
+  const auto rb = raw.get_report();
+  CHECK_EQ(int(rb[X]), 0x20);
+  CHECK_EQ(int(rb[Y]), 0xE0);
+  CHECK_EQ(int(rb[Z]), center);
+  CHECK_EQ(int(rb[RZ]), center);
+}
+
+// send_xac() builds a fresh report on the stack every tick. Every byte it sends
+// must come from reset(), not from whatever that stack slot held before:
+// garbage in the button or padding bits reads as presses that come and go.
+TEST(xac_report_does_not_leak_stale_memory) {
+  alignas(Report) unsigned char storage[sizeof(Report)];
+  std::memset(storage, 0xFF, sizeof(storage));
+  auto *r = new (storage) Report;
+  r->reset();
+  r->set_joystick(0.0f, 0.0f);
+
+  const auto bytes = r->get_report();
+  CHECK_EQ(int(bytes[HAT]), int(Report::HAT_NULL));
+  CHECK_EQ(int(bytes[BUTTONS_LO]), 0);
+  CHECK_EQ(int(bytes[BUTTONS_HI]), 0);
+  CHECK_EQ(int(bytes[CONSUMER]), 0);
+  r->~Report();
+}
+
+// hid-rp writes 0x0f for "no direction"; on an XAC that showed up as four held
+// buttons, so every way of centering the hat sends HAT_NULL instead.
+TEST(xac_centered_hat_sends_hat_null) {
+  CHECK_EQ(int(Report::HAT_NULL), 0);
+
+  Report r;
+  r.set_hat(Report::Hat::UP);
+  CHECK_EQ(int(r.get_report()[HAT]), int(Report::Hat::UP));
+  r.set_hat(Report::Hat::CENTERED);
+  CHECK_EQ(int(r.get_report()[HAT]), int(Report::HAT_NULL));
+
+  r.set_hat(false, true, false, false);
+  CHECK_EQ(int(r.get_report()[HAT]), int(Report::Hat::DOWN));
+  r.set_hat(false, false, false, false);
+  CHECK_EQ(int(r.get_report()[HAT]), int(Report::HAT_NULL));
 }
