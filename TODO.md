@@ -152,10 +152,11 @@ live after every deploy. See
 - [ ] Previous release on the first-flash page (#145, PR #155). Held for the
       acceptance test: install the previous version from its page, calibrate
       with the console it links, move the cursor.
-- [ ] Development console at `/next/` (#144): PR #156 (the site), PR #157
-      (console banner), PR #158 (development builds open `/next/`), merged in
-      that order. After #156 deploys, post the `/next/` link in #137 for sticks
-      already flashed. Hardware checks:
+- [ ] Development console at `/next/` (#144): PR #156 (the site) and PR #157
+      (console banner) merged on 2026-12-27. `/next/` is live, and the push that
+      merged #157 redeployed it by itself. Left: PR #158 (development builds
+      open `/next/`), and posting the `/next/` link in #137 for sticks already
+      flashed. Hardware checks:
   - [ ] #157: with a stick connected over Web Serial on Windows, follow the
         banner link and reconnect on the new page.
   - [ ] #158: a development build and a release build, each in mouse and XAC
@@ -165,10 +166,14 @@ live after every deploy. See
 ## Features (M2, v0.2.0)
 
 - [ ] Response curves, and displacement versus isometric modes (D9).
-- [ ] Mouse speed by direction (#147, PR #152): waiting on Marshall's review
-      and a hardware check (slow pushes at 25 to 50 percent still move
-      smoothly, nudge clicks and scrolls unchanged at any speed, no cursor jump
-      right after a nudge).
+- [ ] Mouse speed by direction (#147, PR #152): Marshall tried it on a stick on
+      2026-12-13 and wants to look at it in person before it merges. The lag and
+      skipping seen there only happen with nudge clicks on (2026-12-27), which
+      is what PR #163 changes. Still to check: slow pushes at 25 to 50 percent
+      move smoothly, and nudge clicks and scrolls are unchanged at any speed.
+- [ ] Cursor jump and held clicks with nudge clicks on (PR #163): Marshall tried
+      it on 2026-12-20 and finds the lower exit threshold (0.4) too sensitive;
+      the default to ship is still to be settled.
 - [ ] Per-axis gain and inversion.
 - [ ] Tremor filter, default off (D8).
 - [ ] Profiles.
