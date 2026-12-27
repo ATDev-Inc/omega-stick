@@ -988,6 +988,17 @@
     return ["running", "rebooting", "confirming", "switched_no_restart", "link_lost"].includes(s.phase);
   }
 
+  // Whether the version banner's link to another console may be followed now.
+  // It replaces this page, which ends this connection, so it is held while a
+  // firmware update is running or settling (the phases that lock Connect and
+  // Disconnect, including waiting_rollback, whose reconnect reports which
+  // firmware booted, or that would warn before unload) and offered again once
+  // the update settles. s: { connectLocked, phase, uploading, downloading }.
+  const VERSION_HANDOFF_HELD_NOTE = "The link comes back once the firmware update has finished.";
+  function versionHandoffAllowed(s) {
+    return !s.connectLocked && !shouldWarnBeforeUnload(s);
+  }
+
   // Wording shown when a check failed and MARK_VALID was not sent.
   function confirmFailureNotice(message) {
     return message + " The new firmware was not confirmed. The device goes back to the previous firmware by " +
@@ -1645,6 +1656,61 @@
     return acc;
   }
 
+  // The banner shown after connecting when the console and the stick's
+  // firmware may not match (issue #144). Returns null (show nothing) or
+  // { level: "warn" | "info", text, linkUrl, linkText }; linkUrl is null when
+  // there is nothing better to open. A newer console protocol on the stick is
+  // a warning, because settings the console does not know may be refused. A
+  // development build on the same protocol is fine with this console, so it
+  // is only a calm hint. The development console is the newest main build
+  // at NEXT_CONSOLE_URL; the stable one is at /console/.
+  const NEXT_CONSOLE_URL = PAGES_ORIGIN + PAGES_BASE + "next/";
+  function isNextConsole(locationHref) {
+    try {
+      const u = new URL(String(locationHref));
+      const base = PAGES_BASE + "next/";
+      return u.origin === PAGES_ORIGIN && (u.pathname === base || u.pathname === base + "index.html");
+    } catch (_) { return false; }
+  }
+  function consoleVersionNotice(o) {
+    const opts = o || {};
+    const dev = Number(opts.deviceProtocolVersion) || 0;
+    const mine = Number(opts.consoleProtocolVersion) || 0;
+    const fw = typeof opts.firmwareVersion === "string" ? opts.firmwareVersion.trim() : "";
+    const onNext = isNextConsole(opts.locationHref);
+    // Firmware built from a branch can be ahead of main, and then /next/ is
+    // too old as well: the console in that checkout is the one that matches.
+    const BRANCH_HINT = "If the warning stays on the development console, the firmware was built from code newer than main: " +
+      "open components/omega_calibration/web/calibration_console.html from the checkout it was built from.";
+    // The link replaces this page in the same tab, so this page's connection
+    // closes and the port is free for the new page (a second tab could not
+    // open a serial port this one still holds).
+    const HANDOFF = "Opening it closes this connection; connect the stick again there.";
+    if (dev > mine) {
+      const text = "This stick's firmware is newer than this console (it speaks console protocol v" + dev +
+        ", this console speaks v" + mine + "), so some settings may not work or may be refused. " +
+        (onNext ? "Reload this page to get the newest console. " + BRANCH_HINT
+                : "Open the development console, which may match it. " + HANDOFF + " " + BRANCH_HINT);
+      return {
+        level: "warn", text,
+        linkUrl: onNext ? null : NEXT_CONSOLE_URL,
+        linkText: onNext ? null : "Open the development console",
+      };
+    }
+    // Only a protocol both sides advertise and share is known to work: older
+    // firmware, or discovery without a protocol version, gets no promise.
+    if (dev > 0 && dev === mine && fw.indexOf("+") >= 0 && !onNext) {
+      return {
+        level: "info",
+        text: "This stick runs a development build (" + fw + "). This console works with it. " +
+          "The development console has the newest changes. " + HANDOFF,
+        linkUrl: NEXT_CONSOLE_URL,
+        linkText: "Open the development console",
+      };
+    }
+    return null;
+  }
+
   const OmegaProtocol = {
     SIM_PATTERNS, SIM_FAULTS, SIM_NEXT_IMAGE,
     encodeSimMessage, parseSimMessage, validateSimScript, createHidAccumulator,
@@ -1657,6 +1723,7 @@
     REVERTIBLE_STATES, PARTIAL_SLOT_NOTE, revertAvailability, describePrevState,
     RECONNECT_WINDOW_MS, updateActive, resumesOnReconnect, reconnectDeadline, reconnectWaitText,
     PENDING_FLASH_REASON, updateControls, afterLinkLoss, decideAfterFinishTimeout, shouldWarnBeforeUnload,
+    versionHandoffAllowed, VERSION_HANDOFF_HELD_NOTE,
     classifyFetchError, describeFeedFailure, describeDownloadFailure,
     SENSOR_NOT_OBSERVED, SENSOR_POLL_MS, SENSOR_WAIT_MS, SENSOR_DWELL_MS, describeSensorState,
     CALIBRATION_USABLE, CALIBRATION_NEEDED, CALIBRATION_NEEDED_NOTICE, calibrationNotice, describeCalibrationState,
@@ -1673,6 +1740,7 @@
     MIN_NUDGE_TIME_MS, MAX_NUDGE_TIME_MS, nudgeTimeError,
     encodeSetPositionStream, buildSetPositionStream, parseCalibrationProgress, STAGE_NAME,
     NUDGE_SWITCH_UNSUPPORTED_NOTE, nudgeControls,
+    NEXT_CONSOLE_URL, consoleVersionNotice,
   };
   globalThis.OmegaProtocol = OmegaProtocol;
   if (typeof module !== "undefined" && module.exports) module.exports = OmegaProtocol;
