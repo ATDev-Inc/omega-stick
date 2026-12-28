@@ -60,6 +60,7 @@ add_executable(omega_host_tests
   test_diagnostics.cpp
   test_health_check.cpp
   test_calibration_math.cpp
+  test_webusb_landing.cpp
   test_drift.cpp
   test_tmag5273.cpp
   test_mouse_report.cpp
