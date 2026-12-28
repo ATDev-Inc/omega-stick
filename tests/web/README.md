@@ -46,6 +46,9 @@ node --test "tests/web/*.test.js"
   and the worker's install, activate and fetch handlers run against a fake
   service worker environment (other sites' caches survive activation; a failed
   cache write still returns the fresh page).
+- `console_style.test.js`: links in the console use the theme's accent color,
+  and that color keeps at least 4.5:1 contrast on every panel background, in
+  the light and dark themes.
 - `save_copy.test.js`: the console's "Save a copy of this page" button
   (`canSaveCopy`, `saveCopyUrl`, and `looksLikeConsole`, which the real
   `calibration_console.html` must pass and error or captive-portal pages must
