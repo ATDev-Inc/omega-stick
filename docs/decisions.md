@@ -211,6 +211,13 @@ and time window are tunable from the calibration console and persisted with the
 other settings (D11). This is the zero-BOM approach D11 anticipates for mouse
 click (OUT-3).
 
+**Amended 2026-12-15.** The default exit threshold is 0.4, below the 0.5 enter
+threshold (it was 0.8). At 0.8 a push that peaked lower gave one short click and
+could not hold a button, so dragging needed a push to more than 80% of the
+range. The cost is that the button stays down a little longer when the stick
+comes back slowly. Movement withheld from a fast push that turns out not to be a
+nudge is sent over several reports, not in one jump.
+
 ## D14: The configuration page is one static HTML file over WebUSB and Web Serial
 
 *Recorded from the implementation on 2026-10-10.*

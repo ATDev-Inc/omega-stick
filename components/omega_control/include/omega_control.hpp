@@ -87,9 +87,10 @@ inline constexpr bool INVERT_NUDGE_Y = false;
 //
 //   PENDING   a fast rise has started and may still become a nudge. Cursor
 //             movement is withheld, not sent. If the rise turns out too slow
-//             or stops short, the withheld movement is sent after all, so a
-//             push that is not a nudge loses nothing, it only starts late (by
-//             at most the nudge time).
+//             or stops short, the withheld movement is sent after all, spread
+//             over the next reports (catch_up below), so a push that is not a
+//             nudge loses nothing, it only starts late (by at most the nudge
+//             time).
 //   HELD      the nudge is active: button down or wheel ticks, no movement.
 //             It lasts at least the nudge time, then ends once the stick is
 //             at or below the exit threshold.
@@ -115,6 +116,17 @@ inline constexpr float NUDGE_PACE_FRACTION = 0.5f;
 // since the nudge ended, for SETTLING to give the cursor back before the stick
 // has come to rest. Large enough that an unsteady hold does not trip it.
 inline constexpr float NUDGE_SETTLE_BREAKOUT = 0.2f;
+
+// How fast withheld movement is sent once a gesture turns out not to be a nudge.
+// Sending it all in one report makes the cursor jump (127 counts after a fast
+// push at the default settings), so each report adds at most this many counts to
+// the stick's own movement: a full push's worth, so the cursor moves at about
+// twice its top speed at most while it catches up.
+inline constexpr float CATCH_UP_COUNTS = SENSITIVITY;
+// A long nudge time can withhold far more. Then each report sends this fraction
+// of what is left instead, so that after the stick is back at rest the cursor
+// does not keep moving for as long as the movement was withheld.
+inline constexpr float CATCH_UP_FRACTION = 0.125f;
 
 // The nudge time is clamped to this range inside the control loop. The lower
 // bound keeps the arithmetic finite. The upper bound limits how long cursor
@@ -256,8 +268,10 @@ struct MouseState {
   std::int32_t pending_dx{0}, pending_dy{0};
   // Ordinary movement still to be sent: what a gesture that was not a nudge
   // withheld, less what has gone out since. Kept apart from pending_dx/dy so
-  // a nudge that starts before it has drained cannot discard it; it waits
-  // through that nudge and goes out when the cursor is given back.
+  // a nudge that starts before it has drained cannot discard it. It keeps
+  // going out while the next gesture is PENDING, and what is left goes out
+  // just before the button goes down, so the click lands where the cursor was
+  // headed. Only what does not fit in that report waits through the nudge.
   std::int32_t owed_dx{0}, owed_dy{0};
   // HELD: when the nudge started.
   Clock::time_point nudge_start{};
@@ -317,6 +331,23 @@ inline StepOutput recalibration_output() {
 
 inline std::int8_t clamp_delta(std::int32_t v) {
   return static_cast<std::int8_t>(v > 127 ? 127 : (v < -127 ? -127 : v));
+}
+
+// The share of the owed movement that goes out with this report (see
+// CATCH_UP_COUNTS), along the direction it was made in.
+struct Counts {
+  std::int32_t dx{0}, dy{0};
+};
+inline Counts catch_up(std::int32_t owed_dx, std::int32_t owed_dy) {
+  const float fx = static_cast<float>(owed_dx);
+  const float fy = static_cast<float>(owed_dy);
+  const float owed = std::hypot(fx, fy);
+  const float share = std::max(CATCH_UP_COUNTS, owed * CATCH_UP_FRACTION);
+  if (owed <= share) {
+    return {owed_dx, owed_dy};
+  }
+  return {static_cast<std::int32_t>(std::lround(fx * share / owed)),
+          static_cast<std::int32_t>(std::lround(fy * share / owed))};
 }
 
 // Drops any gesture in progress (a held nudge, withheld movement) and restarts
@@ -510,20 +541,30 @@ inline StepOutput mouse_step(MouseState &s, const StepInput &in) {
 
   switch (s.phase) {
   case NudgePhase::IDLE: {
-    // The stick's movement, plus whatever a gesture that was not a nudge
-    // withheld (as much as one report holds; the rest follows).
-    const std::int32_t want_dx = s.owed_dx + stick_dx;
-    const std::int32_t want_dy = s.owed_dy + stick_dy;
-    mouse.dx = detail::clamp_delta(want_dx);
-    mouse.dy = detail::clamp_delta(want_dy);
-    s.owed_dx = want_dx - mouse.dx;
-    s.owed_dy = want_dy - mouse.dy;
+    // The stick's movement, plus a share of whatever a gesture that was not a
+    // nudge withheld; the rest follows in the next reports.
+    const detail::Counts extra = detail::catch_up(s.owed_dx, s.owed_dy);
+    mouse.dx = detail::clamp_delta(extra.dx + stick_dx);
+    mouse.dy = detail::clamp_delta(extra.dy + stick_dy);
+    s.owed_dx += stick_dx - mouse.dx;
+    s.owed_dy += stick_dy - mouse.dy;
     break;
   }
-  case NudgePhase::PENDING:
+  case NudgePhase::PENDING: {
+    // This gesture's own movement is withheld. What an earlier one still owes
+    // is not part of it and keeps going out: all of it if the next poll may put
+    // the button down, since nothing moves from then until the stick is back at
+    // rest, and movement left waiting would come out long after it was made.
     s.pending_dx += stick_dx;
     s.pending_dy += stick_dy;
+    const detail::Counts extra = s.pending_reached ? detail::Counts{s.owed_dx, s.owed_dy}
+                                                   : detail::catch_up(s.owed_dx, s.owed_dy);
+    mouse.dx = detail::clamp_delta(extra.dx);
+    mouse.dy = detail::clamp_delta(extra.dy);
+    s.owed_dx -= mouse.dx;
+    s.owed_dy -= mouse.dy;
     break;
+  }
   case NudgePhase::HELD:
     mouse.buttons = static_cast<std::uint8_t>((s.nudge == NudgeDirection::FORWARD ? 0x01 : 0) |
                                               (s.nudge == NudgeDirection::RIGHT ? 0x02 : 0));

@@ -208,7 +208,7 @@ TEST(settings_partial_file_falls_back_to_defaults) {
   CHECK(out.input_mode == OmegaCalibration::InputMode::XAC);
   CHECK(out.nudge_enabled);
   CHECK_NEAR(out.nudge_distance_threshold, 0.5f, 1e-6);
-  CHECK_NEAR(out.nudge_exit_threshold, 0.8f, 1e-6);
+  CHECK_NEAR(out.nudge_exit_threshold, 0.4f, 1e-6);
   CHECK_EQ(out.nudge_hold_time.count(), 100);
 }
 

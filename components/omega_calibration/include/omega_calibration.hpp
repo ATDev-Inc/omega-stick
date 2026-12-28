@@ -402,14 +402,16 @@ public:
 
     /// Absolute normalized magnitude the stick must fall back to (or below)
     /// before a held nudge is released ("nudge exit threshold"). Unlike
-    /// nudge_distance_threshold this IS an absolute position, not a delta --
-    /// tune it against real-hardware testing rather than assuming it should
-    /// be small; a held nudge is meant to persist for as long as the stick
-    /// stays meaningfully deflected. It is first checked once the nudge has
-    /// lasted nudge_hold_time, so a nudge that never goes past it is one
-    /// click of that length. After the release the cursor stays still until
-    /// the stick is back at rest.
-    float nudge_exit_threshold{0.8f};
+    /// nudge_distance_threshold this IS an absolute position, not a delta. A
+    /// held nudge is meant to persist for as long as the stick stays
+    /// meaningfully deflected, so the default sits below the enter threshold:
+    /// any push from rest that can start a nudge can also hold it, with room
+    /// for an unsteady hand. Higher releases sooner on the way back, but a push
+    /// that peaks below it cannot hold a button. It is first checked once the
+    /// nudge has lasted nudge_hold_time, so a nudge that never goes past it is
+    /// one click of that length. After the release the cursor stays still
+    /// until the stick is back at rest.
+    float nudge_exit_threshold{0.4f};
 
     /// The time limit within which the magnitude must rise by
     /// nudge_distance_threshold ("nudge time"), and the shortest a nudge
