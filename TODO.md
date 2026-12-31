@@ -137,8 +137,10 @@ Check `build-no-ota/sdkconfig` has `CONFIG_OMEGA_STICK_OTA` not set. See
 - [ ] Per-axis gain and inversion.
 - [ ] Tremor filter, default off (D8).
 - [ ] Profiles.
-- [ ] Migration code for the settings schema (PER-3) when the first schema bump
+- [ ] Migration code for the settings schema (PER-3) when its first schema bump
       happens. The `schema=1` key is already written; a bump is a MAJOR bump.
+      (The calibration file is already at schema 2, tilt angles, with no
+      migration: an old file cannot be converted.)
 - [ ] On-device calibration gesture (CAL-2).
 - [ ] Console-driven capture calibration: the page shows the live reading and
       the user presses "set center" and "set <edge>" while holding the stick

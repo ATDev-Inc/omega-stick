@@ -273,7 +273,9 @@
 //                              stick has a usable calibration)
 //                  u32 stage_elapsed_ms
 //                  u32 stage_total_ms   (0 = open-ended: stages 0, 6, 7)
-//                  f32 raw_x, raw_y     (raw sensor units)
+//                  f32 raw_x, raw_y     (raw sensor units: degrees of field
+//                                       tilt, OmegaCalibration::tilt_angles();
+//                                       mT before calibration schema 2)
 //                  f32 center_x, center_y, noise_radius
 //                                       (stage 0: the live calibration's
 //                                       effective center, i.e. with the

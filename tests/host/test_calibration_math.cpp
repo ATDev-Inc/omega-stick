@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -187,9 +188,63 @@ TEST(error_category_messages) {
   CHECK_EQ(msg(E::file_missing_field), std::string("file is missing a required field"));
   CHECK_EQ(msg(E::unsupported_schema),
            std::string("file was written by newer firmware (unsupported schema)"));
+  CHECK_EQ(msg(E::outdated_schema),
+           std::string("calibration was saved by older firmware in different units; "
+                       "the stick needs calibrating again"));
   CHECK_EQ(msg(static_cast<E>(99)), std::string("unknown error"));
   CHECK_EQ(std::string(Cal::make_error_code(E::read_failure).category().name()),
            std::string("OmegaCalibration"));
+}
+
+// ---- tilt_angles -----------------------------------------------------------
+
+TEST(tilt_angles_are_the_field_direction_in_degrees) {
+  float x = 0, y = 0;
+  CHECK(Cal::tilt_angles(0.0f, 0.0f, 50.0f, x, y));
+  CHECK_NEAR(x, 0.0f, 1e-6);
+  CHECK_NEAR(y, 0.0f, 1e-6);
+  CHECK(Cal::tilt_angles(50.0f, -50.0f, 50.0f, x, y)); // 45 degrees each way
+  CHECK_NEAR(x, 45.0f, 1e-4);
+  CHECK_NEAR(y, -45.0f, 1e-4);
+  CHECK(Cal::tilt_angles(10.0f, 0.0f, 10.0f * std::sqrt(3.0f), x, y));
+  CHECK_NEAR(x, 30.0f, 1e-4);
+}
+
+// The reason for tilt angles: a stronger or weaker magnet (or sensor gain)
+// scales every field component together and leaves the position unchanged.
+TEST(tilt_angles_do_not_depend_on_field_strength) {
+  float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+  CHECK(Cal::tilt_angles(12.0f, -7.0f, 60.0f, x1, y1));
+  CHECK(Cal::tilt_angles(12.0f * 2.5f, -7.0f * 2.5f, 60.0f * 2.5f, x2, y2));
+  CHECK_NEAR(x1, x2, 1e-4);
+  CHECK_NEAR(y1, y2, 1e-4);
+  CHECK(Cal::tilt_angles(12.0f * 0.2f, -7.0f * 0.2f, 60.0f * 0.2f, x2, y2));
+  CHECK_NEAR(x1, x2, 1e-4);
+  CHECK_NEAR(y1, y2, 1e-4);
+}
+
+TEST(tilt_angles_ignore_the_magnet_polarity) {
+  float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+  CHECK(Cal::tilt_angles(12.0f, -7.0f, 60.0f, x1, y1));
+  CHECK(Cal::tilt_angles(12.0f, -7.0f, -60.0f, x2, y2));
+  CHECK_NEAR(x1, x2, 1e-6);
+  CHECK_NEAR(y1, y2, 1e-6);
+}
+
+// A field too weak along Z has no reliable direction (or the magnet is gone):
+// refused like a failed read, and the outputs are left alone.
+TEST(tilt_angles_refuse_a_weak_z_field_and_non_finite_values) {
+  float x = 123.0f, y = 456.0f;
+  const float weak = Cal::MIN_TILT_FIELD_Z_MT * 0.9f;
+  CHECK(!Cal::tilt_angles(30.0f, 30.0f, weak, x, y));
+  CHECK(!Cal::tilt_angles(30.0f, 30.0f, -weak, x, y));
+  CHECK(!Cal::tilt_angles(0.0f, 0.0f, 0.0f, x, y));
+  CHECK(!Cal::tilt_angles(std::nanf(""), 0.0f, 50.0f, x, y));
+  CHECK(!Cal::tilt_angles(0.0f, std::numeric_limits<float>::infinity(), 50.0f, x, y));
+  CHECK(!Cal::tilt_angles(0.0f, 0.0f, std::numeric_limits<float>::infinity(), x, y));
+  CHECK_NEAR(x, 123.0f, 0.0);
+  CHECK_NEAR(y, 456.0f, 0.0);
+  CHECK(Cal::tilt_angles(0.0f, 0.0f, Cal::MIN_TILT_FIELD_Z_MT, x, y)); // the limit itself is fine
 }
 
 // ---- center_calibration ----------------------------------------------------

@@ -96,7 +96,8 @@ Field SensorModel::field(const StickPos &pos, int64_t t_ns) {
   // Physical up (+y) is the negative field direction; see the file comment.
   f.by = kCenterYmT - strength * kGainY * kMagnetMT * pos.y + drift * kDriftDirY * kMagnetMT + ny +
          dither_y;
-  f.bz = kZmT;
+  // Z is the same magnet's field, so a weak magnet weakens it too.
+  f.bz = strength * kZmT;
   return f;
 }
 
@@ -104,6 +105,16 @@ std::pair<double, double> SensorModel::true_center_mT(int64_t t_ns) const {
   std::lock_guard<std::mutex> lock(mu_);
   const double drift = drift_units_locked(t_ns);
   return {kCenterXmT + drift * kDriftDirX * kMagnetMT, kCenterYmT + drift * kDriftDirY * kMagnetMT};
+}
+
+std::pair<double, double> SensorModel::true_center_deg(int64_t t_ns) const {
+  const auto [cx, cy] = true_center_mT(t_ns);
+  double bz = 0;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    bz = (fault_ == Fault::WeakMagnet ? kWeakFactor : 1.0) * kZmT;
+  }
+  return {deg(std::atan2(cx, bz)), deg(std::atan2(cy, bz))};
 }
 
 // ---- fake bus -------------------------------------------------------------------

@@ -42,7 +42,8 @@ int diagnostics_calibration_state(const std::vector<uint8_t> &p) {
 
 /// The calibration the maintainer's board saved after a first-boot sweep with
 /// the stick untouched (D26): usable radius 0.049 against center noise 0.086,
-/// in raw sensor units (mT).
+/// as it was saved in mT. Only the ratio of the two matters, so it is just as
+/// unusable read as tilt degrees.
 bool plant_unusable_calibration(std::error_code &ec) {
   espp::OmegaCalibration::CenterResult center;
   center.noise_radius = 0.086f;
@@ -661,9 +662,10 @@ void Host::evaluate(const Step &step, size_t index) {
           std::string("calibrated ") + yes_no(got) + " (expected " + yes_no(*e.calibrated) + ")");
   }
   if (e.center_max) {
-    const auto [tx, ty] = sensor.true_center_mT(now_ns());
-    const double ex = std::fabs(live.center_x.load() - tx) / SensorModel::mT_per_unit_x();
-    const double ey = std::fabs(live.center_y.load() - ty) / SensorModel::mT_per_unit_y();
+    // The firmware's center is in degrees of field tilt; the error is in stick units.
+    const auto [tx, ty] = sensor.true_center_deg(now_ns());
+    const double ex = std::fabs(live.center_x.load() - tx) / SensorModel::deg_per_unit_x();
+    const double ey = std::fabs(live.center_y.load() - ty) / SensorModel::deg_per_unit_y();
     char buf[96];
     std::snprintf(buf, sizeof(buf), "center error x=%.4f y=%.4f (limit %.4f)", ex, ey,
                   *e.center_max);

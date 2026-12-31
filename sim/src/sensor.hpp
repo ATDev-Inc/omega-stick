@@ -10,6 +10,7 @@
 // cursor up.
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -41,7 +42,13 @@ public:
   /// Resting field offsets (the "true center"), in mT.
   static constexpr double kCenterXmT = 2.4;
   static constexpr double kCenterYmT = -1.9;
-  static constexpr double kZmT = 20.0;
+  /// Field along Z (the magnet sits over the sensor), in mT. A field value, not
+  /// the sensor's range: the fake part is a TMAG5273x2 on HIGH (+-266 mT, see
+  /// kLsbMT in sensor.cpp), and every field here stays well inside it. It scales
+  /// with the magnet's strength like the rest of its field. With kMagnetMT it
+  /// puts a full deflection at about 27 degrees of field tilt, the unit the
+  /// firmware works in.
+  static constexpr double kZmT = 80.0;
   static constexpr double kGainX = 1.0;
   static constexpr double kGainY = 0.92;
   static constexpr double kWeakFactor = 0.15;
@@ -56,11 +63,20 @@ public:
   /// The field for a stick position at time t_ns (one new conversion).
   Field field(const StickPos &pos, int64_t t_ns);
 
-  /// The resting field the calibration should find at time t_ns (includes drift).
+  /// The resting field at time t_ns (includes drift), in mT.
   std::pair<double, double> true_center_mT(int64_t t_ns) const;
-  /// mT per unit of stick travel on each axis (what a perfect calibration reports).
+  /// mT per unit of stick travel on each axis.
   static double mT_per_unit_x() { return kMagnetMT * kGainX; }
   static double mT_per_unit_y() { return kMagnetMT * kGainY; }
+
+  /// The resting position as the firmware sees it, in degrees of field tilt
+  /// (OmegaCalibration::tilt_angles()): what the calibration should find.
+  std::pair<double, double> true_center_deg(int64_t t_ns) const;
+  /// Degrees of field tilt at full deflection on each axis, from a centered
+  /// field: the scale for comparing a calibrated center against the true one.
+  static double deg_per_unit_x() { return deg(std::atan2(mT_per_unit_x(), kZmT)); }
+  static double deg_per_unit_y() { return deg(std::atan2(mT_per_unit_y(), kZmT)); }
+  static double deg(double rad) { return rad * 57.29577951308232; }
 
 private:
   double drift_units_locked(int64_t t_ns) const;

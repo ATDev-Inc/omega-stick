@@ -6,6 +6,7 @@
 #include <string>
 
 #include "json.hpp"
+#include "omega_calibration.hpp"
 #include "script.hpp"
 #include "sensor.hpp"
 #include "sim_flash.hpp"
@@ -232,6 +233,26 @@ TEST(weak_magnet_shrinks_travel_but_not_the_resting_offset) {
   const Field weak_full = model.field({1, 0}, 0);
   CHECK_NEAR(weak_rest.bx, rest.bx, 0.05);
   CHECK((weak_full.bx - weak_rest.bx) < 0.2 * (full.bx - rest.bx));
+}
+
+// The firmware reads tilt angles, and a weaker magnet weakens Z as well, so
+// its travel in degrees barely changes; only the fixed resting offset (not
+// part of the magnet's field) makes a difference.
+TEST(weak_magnet_keeps_most_of_the_travel_in_tilt_angles) {
+  SensorModel model;
+  model.set_noise(0);
+  const auto tilt_x = [&model](double pos) {
+    const Field f = model.field({pos, 0}, 0);
+    float x = 0, y = 0;
+    CHECK(espp::OmegaCalibration::tilt_angles(static_cast<float>(f.bx), static_cast<float>(f.by),
+                                              static_cast<float>(f.bz), x, y));
+    return static_cast<double>(x);
+  };
+  const double travel = tilt_x(1) - tilt_x(0);
+  model.set_fault(Fault::WeakMagnet);
+  const double weak_travel = tilt_x(1) - tilt_x(0);
+  CHECK(travel > 20.0);
+  CHECK(weak_travel > 0.75 * travel);
 }
 
 TEST(drift_moves_the_true_center_over_time) {
